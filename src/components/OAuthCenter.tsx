@@ -231,13 +231,19 @@ export function OAuthCenter({
         },
         body: JSON.stringify({ token: clean }),
       });
-      const data = (await resp.json()) as {
+      const rawText = await resp.text();
+      let data: {
         ok?: boolean;
         error?: string;
         account?: { username?: string | null; email?: string | null };
-      };
+      } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        data = { error: `Server returned HTTP ${resp.status}.` };
+      }
       if (!resp.ok || !data.ok) {
-        setStatusMsg(data.error || 'Could not verify Vercel token.');
+        setStatusMsg(data.error || `Could not verify Vercel token (HTTP ${resp.status}).`);
         return;
       }
       if (user) {
@@ -253,8 +259,12 @@ export function OAuthCenter({
       const acct = data.account?.username ? `@${data.account.username}` : data.account?.email || 'your account';
       setStatusMsg(`Vercel token verified and permanently linked to ${acct}.`);
       onRefresh();
-    } catch {
-      setStatusMsg('Network error while verifying Vercel token.');
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error
+          ? `Could not verify Vercel token: ${err.message}`
+          : 'Network error while verifying Vercel token.',
+      );
     } finally {
       setSavingVercel(false);
     }

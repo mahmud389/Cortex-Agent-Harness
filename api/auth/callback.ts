@@ -42,7 +42,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const cookies = parseCookies(req.headers.cookie);
   const stateNonce = cookies[STATE_COOKIE_NAME];
 
-  const clearStateCookie = `${STATE_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Path=/auth/callback; Max-Age=0`;
+  const clearStateCookie = `${STATE_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
 
   const pending = consumeOAuthState(state, stateNonce);
   if (error || !code || !pending) {

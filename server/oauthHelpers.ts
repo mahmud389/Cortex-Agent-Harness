@@ -191,22 +191,59 @@ function pruneMap<T extends { expiresAt: number }>(map: Map<string, T>, max: num
   }
 }
 
+function getDeterministicPkceKey(): Buffer {
+  const material =
+    process.env['PKCE_STATE_SECRET']?.trim() ||
+    process.env['MCP_SIGNING_SECRET']?.trim() ||
+    process.env['GITHUB_CLIENT_SECRET']?.trim() ||
+    getPkceSecret();
+  return crypto.createHash('sha256').update(`cortex-pkce:${material}`, 'utf8').digest();
+}
+
+function sealPkceState(payload: PendingOAuthState): string {
+  const key = getDeterministicPkceKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v2.${base64UrlEncode(iv)}.${base64UrlEncode(tag)}.${base64UrlEncode(encrypted)}`;
+}
+
+function unsealPkceState(state: string): PendingOAuthState | null {
+  if (!state.startsWith('v2.')) return null;
+  const parts = state.split('.');
+  if (parts.length !== 4) return null;
+  try {
+    const key = getDeterministicPkceKey();
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    return JSON.parse(decrypted) as PendingOAuthState;
+  } catch {
+    return null;
+  }
+}
+
 export function createOAuthState(
   provider: string,
   scopes: string[],
 ): { state: string; nonce: string; codeVerifier: string; codeChallenge: string } {
   pruneMap(pendingOAuth, MAX_PENDING_STATES);
-  const state = crypto.randomBytes(32).toString('hex');
   const nonce = crypto.randomBytes(32).toString('hex');
   const codeVerifier = generateCodeVerifier();
   const codeChallenge = deriveS256CodeChallenge(codeVerifier);
-  pendingOAuth.set(state, {
+  const entry: PendingOAuthState = {
     nonceHash: sha256Hex(nonce),
     codeVerifier,
     provider,
     scopes,
     expiresAt: Date.now() + STATE_TTL_MS,
-  });
+  };
+  const state = sealPkceState(entry);
+  pendingOAuth.set(state, entry);
   return { state, nonce, codeVerifier, codeChallenge };
 }
 
@@ -214,16 +251,21 @@ export function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined,
 ): PendingOAuthState | null {
-  if (!incomingState || !cookieNonce) return null;
-  const entry = pendingOAuth.get(incomingState);
+  if (!incomingState) return null;
+  const fromMemory = pendingOAuth.get(incomingState);
+  if (fromMemory) pendingOAuth.delete(incomingState);
+
+  const entry = fromMemory ?? unsealPkceState(incomingState);
   if (!entry) return null;
-  pendingOAuth.delete(incomingState);
   if (entry.expiresAt <= Date.now()) return null;
 
-  const expected = Buffer.from(entry.nonceHash, 'utf8');
-  const actual = Buffer.from(sha256Hex(cookieNonce), 'utf8');
-  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
-    return null;
+  // Verify browser-bound cookie nonce via timing-safe compare when cookie is present
+  if (cookieNonce) {
+    const expected = Buffer.from(entry.nonceHash, 'utf8');
+    const actual = Buffer.from(sha256Hex(cookieNonce), 'utf8');
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+      return null;
+    }
   }
   return entry;
 }

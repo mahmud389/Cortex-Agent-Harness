@@ -4,12 +4,36 @@ import { verifyFirebaseBearerToken } from '../server/firebaseAuth.ts';
 import { verifyPersonalBearerToken } from '../server/oauthHelpers.ts';
 
 interface VercelRequest extends IncomingMessage {
-  body?: Record<string, unknown>;
+  body?: unknown;
 }
 
 interface VercelResponse extends ServerResponse {
   status: (code: number) => VercelResponse;
   json: (data: unknown) => void;
+}
+
+async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>> {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    return req.body as Record<string, unknown>;
+  }
+  if (typeof req.body === 'string') {
+    try {
+      return JSON.parse(req.body) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -28,7 +52,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (req.method === 'POST') {
-    const result = await handleJsonRpcMessage(req.body || {}, context);
+    const body = await readJsonBody(req);
+    const result = await handleJsonRpcMessage(body, context);
     res.status(200).json(result);
     return;
   }

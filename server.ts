@@ -54,8 +54,8 @@ const BASE_COOKIE_OPTIONS = {
 const STATE_COOKIE_BASE = {
   httpOnly: true,
   secure: true,
-  sameSite: 'none' as const,
-  path: '/auth/callback',
+  sameSite: 'lax' as const,
+  path: '/',
 };
 
 // MCP Gateway Endpoint (/api/mcp)

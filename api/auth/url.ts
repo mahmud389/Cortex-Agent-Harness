@@ -32,7 +32,7 @@ export default function handler(req: IncomingMessage, res: VercelResponse) {
   const { state, nonce, codeChallenge } = createOAuthState('github', ['read:user', 'repo']);
   res.setHeader(
     'Set-Cookie',
-    `${STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; HttpOnly; Secure; SameSite=None; Path=/auth/callback; Max-Age=600`,
+    `${STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`,
   );
 
   const params = new URLSearchParams({

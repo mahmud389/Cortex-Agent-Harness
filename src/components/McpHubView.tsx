@@ -165,13 +165,19 @@ export function McpHubView({
         },
         body: JSON.stringify({ token: clean }),
       });
-      const data = (await resp.json()) as {
+      const rawText = await resp.text();
+      let data: {
         ok?: boolean;
         error?: string;
         account?: { username?: string | null; email?: string | null };
-      };
+      } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        data = { error: `Server returned HTTP ${resp.status}.` };
+      }
       if (!resp.ok || !data.ok) {
-        setVerifyMessage(data.error || 'Could not verify Vercel token.');
+        setVerifyMessage(data.error || `Could not verify Vercel token (HTTP ${resp.status}).`);
         return;
       }
       if (user) {
@@ -187,8 +193,12 @@ export function McpHubView({
       const acct = data.account?.username ? `@${data.account.username}` : data.account?.email || 'your account';
       setVerifyMessage(`Vercel token verified and permanently linked to ${acct}.`);
       onRefresh();
-    } catch {
-      setVerifyMessage('Network error while verifying Vercel token.');
+    } catch (err) {
+      setVerifyMessage(
+        err instanceof Error
+          ? `Could not verify Vercel token: ${err.message}`
+          : 'Network error while verifying Vercel token.',
+      );
     } finally {
       setSavingVercel(false);
     }

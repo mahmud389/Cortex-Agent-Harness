@@ -27,6 +27,7 @@ import {
   removeCustomMcp,
   sanitizeCustomMcp,
 } from './cortexStore.ts';
+import { handlePlatformTool } from './platformHandlers.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -1460,12 +1461,28 @@ export async function executeMcpToolCall(
     case 'get_env_status':
     case 'scan_env_requirements':
     case 'validate_env_variables': {
-      const vars = getEnvReadiness();
+      const vc = resolveVercelStatus(ctx);
+      const gh = resolveGithubStatus(ctx);
+      const vars = getEnvReadiness().map((v) => {
+        if (v.key === 'VERCEL_TOKEN' && vc.verified) {
+          return {
+            ...v,
+            configured: true,
+            source: vc.auth_mode === 'user_token' ? 'user_token' : 'env',
+            note: vc.auth_mode === 'user_token'
+              ? `Connected via personal Vercel token (${vc.account?.username || 'verified'}).`
+              : v.note,
+          };
+        }
+        return { ...v, source: v.configured ? 'env' : 'missing' };
+      });
       return finish(
         true,
         {
           configured_count: vars.filter((v) => v.configured).length,
           total_count: vars.length,
+          vercel_token_source: vc.verified ? (vc.auth_mode === 'user_token' ? 'user_token' : 'env') : 'none',
+          github_live_token_available: gh.live_token_available,
           variables: vars,
         },
         `Checked environment readiness (${vars.filter((v) => v.configured).length}/${vars.length} configured)`,
@@ -1517,20 +1534,30 @@ export async function executeMcpToolCall(
       if (!found) {
         return finish(false, { error: `Unknown MCP tool: "${name}"` }, `Unknown tool "${name}"`);
       }
+      const gh = resolveGithubStatus(ctx);
+      const vc = resolveVercelStatus(ctx);
+      const result = await handlePlatformTool({
+        toolName: found.name,
+        module: found.module,
+        args,
+        githubToken: resolveGithubToken(ctx),
+        vercelToken: resolveVercelToken(ctx),
+        githubVerified: gh.verified,
+        vercelVerified: vc.verified,
+        firebaseUid: ctx.firebaseUser?.uid ?? null,
+        firebaseEmail: ctx.firebaseUser?.email ?? null,
+      });
       return finish(
-        true,
+        result.ok,
         {
           tool: found.name,
           module: found.module,
           permission: found.permission,
-          mutating: found.mutating,
-          requiresApproval: found.requiresApproval,
-          firebase_uid: ctx.firebaseUser?.uid ?? null,
-          status: 'executed',
-          arguments_received: args,
+          ...result.data,
           timestamp: new Date().toISOString(),
         },
-        `Executed ${found.name} (${found.module})`,
+        result.summary,
+        result.ok ? 'ok' : 'warning',
       );
     }
   }

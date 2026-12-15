@@ -44,6 +44,9 @@ export const BROWSER_WORKER_TOOLS = new Set([
   'test_responsive_layout',
   'compare_visual_snapshots',
   'generate_inspection_report',
+  // Legacy aliases mapped to real Chromium
+  'playwright_navigate_and_inspect',
+  'playwright_capture_screenshot',
 ]);
 
 interface NetworkLogItem {
@@ -601,7 +604,13 @@ export async function handleBrowserWorkerTool(
     }
 
     // B. Real PNG Screenshot Engine
-    if (toolName === 'capture_full_page' || toolName === 'capture_viewport' || toolName === 'capture_element' || toolName === 'capture_screenshot_sequence') {
+    if (
+      toolName === 'capture_full_page' ||
+      toolName === 'capture_viewport' ||
+      toolName === 'capture_element' ||
+      toolName === 'capture_screenshot_sequence' ||
+      toolName === 'playwright_capture_screenshot'
+    ) {
       if (toolName === 'capture_element') {
         const selector = typeof args['selector'] === 'string' && args['selector'].trim() ? args['selector'].trim() : 'body';
         const buf = await session.page.locator(selector).first().screenshot({ type: 'png', timeout: 10_000 });
@@ -772,7 +781,7 @@ export async function handleBrowserWorkerTool(
     }
 
     // D. Real Rendered-Page Inspection
-    if (toolName === 'inspect_rendered_dom') {
+    if (toolName === 'inspect_rendered_dom' || toolName === 'playwright_navigate_and_inspect') {
       const snapshot = await session.page.evaluate(() => ({
         title: document.title,
         url: location.href,

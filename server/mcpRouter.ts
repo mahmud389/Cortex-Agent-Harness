@@ -17,6 +17,16 @@ import {
   type PkceAccessTokenClaims,
 } from './oauthHelpers.ts';
 import { getFirebaseProjectId, type VerifiedFirebaseUser } from './firebaseAuth.ts';
+import {
+  addCustomMcp,
+  createDisposableProject,
+  deleteDisposableProject,
+  isValidHttpUrl,
+  listCustomMcps,
+  listDisposableProjects,
+  removeCustomMcp,
+  sanitizeCustomMcp,
+} from './cortexStore.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -825,6 +835,8 @@ export async function executeMcpToolCall(
           id?: string;
           name?: string;
           url?: string;
+          alias?: string[];
+          inspectorUrl?: string;
           readyState?: string;
           target?: string | null;
           createdAt?: number;
@@ -838,19 +850,29 @@ export async function executeMcpToolCall(
             `Vercel deployment lookup failed (HTTP ${resp.status})`,
           );
         }
+        const aliases = Array.isArray(d.alias) ? d.alias.map((a) => (a.startsWith('http') ? a : `https://${a}`)) : [];
+        const readyState = d.readyState || 'UNKNOWN';
+        const done = readyState === 'READY' || readyState === 'ERROR' || readyState === 'CANCELED';
+        const deploymentUrl = d.url ? `https://${d.url}` : null;
         return finish(
           true,
           {
             live: true,
             id: d.id,
             name: d.name,
-            url: d.url ? `https://${d.url}` : null,
-            readyState: d.readyState,
+            url: deploymentUrl,
+            deployment_url: deploymentUrl,
+            production_url: aliases[0] || (d.name ? `https://${d.name}.vercel.app` : deploymentUrl),
+            inspect_url: d.inspectorUrl || null,
+            aliases,
+            readyState,
+            ready_state: readyState,
+            done,
             target: d.target ?? null,
             createdAt: d.createdAt ?? null,
             errorMessage: d.errorMessage ?? null,
           },
-          `Deployment ${d.name || idOrUrl}: ${d.readyState || 'unknown'}`,
+          `Deployment ${d.name || idOrUrl}: ${readyState}${deploymentUrl ? ` → ${deploymentUrl}` : ''}`,
         );
       } catch (err) {
         return finish(
@@ -1022,23 +1044,35 @@ export async function executeMcpToolCall(
             );
           }
 
-          // 3. Optionally trigger a real deployment when github_repo or deploy=true is requested
+          // 3. Trigger a real deployment and return instant preview/production URL (plus optional bounded wait)
+          const shouldWait = args['wait'] === true;
+          const shouldDeploy =
+            Boolean(githubRepo) ||
+            args['deploy'] !== false && (args['deploy'] === true || name === 'deploy_production' || name === 'deploy_preview' || name === 'vercel.deploy_project' || name === 'deploy_to_vercel' || name === 'deploy_project');
           let triggeredDeployment: {
             id?: string;
             url?: string | null;
+            inspectorUrl?: string | null;
             readyState?: string;
+            aliases?: string[];
+            done?: boolean;
           } | null = null;
-          if (proj?.id && (githubRepo || args['deploy'] === true || name === 'deploy_production' || name === 'deploy_preview')) {
+          let deployError: string | null = null;
+
+          if (proj?.id && shouldDeploy) {
             const deployBody: Record<string, unknown> = {
               name: proj.name || project,
               project: proj.id,
-              target: environment === 'production' ? 'production' : undefined,
+              ...(environment === 'production' ? { target: 'production' } : {}),
             };
-            if (githubRepo && /^[^/\s]+\/[^/\s]+$/.test(githubRepo)) {
+            const effectiveRepo =
+              githubRepo ||
+              (proj?.link?.org && proj?.link?.repo ? `${proj.link.org}/${proj.link.repo}` : '');
+            if (effectiveRepo && /^[^/\s]+\/[^/\s]+$/.test(effectiveRepo)) {
               deployBody['gitSource'] = {
                 type: 'github',
                 ref: branch,
-                repo: githubRepo,
+                repo: effectiveRepo,
               };
             }
             const deployResp = await fetch('https://api.vercel.com/v13/deployments', {
@@ -1046,39 +1080,127 @@ export async function executeMcpToolCall(
               headers: authHeaders,
               body: JSON.stringify(deployBody),
             });
-            if (deployResp.ok) {
-              const dep = (await deployResp.json()) as {
-                id?: string;
-                url?: string;
-                readyState?: string;
-              };
-              triggeredDeployment = {
-                id: dep.id,
-                url: dep.url ? `https://${dep.url}` : null,
-                readyState: dep.readyState,
-              };
+            const depRaw = (await deployResp.json()) as {
+              id?: string;
+              url?: string;
+              inspectorUrl?: string;
+              readyState?: string;
+              alias?: string[];
+              error?: { message?: string };
+            };
+            if (!deployResp.ok) {
+              deployError = depRaw.error?.message || `Vercel deployment trigger failed (HTTP ${deployResp.status})`;
+              return finish(
+                false,
+                {
+                  live: true,
+                  project: proj.name || project,
+                  project_id: proj.id,
+                  project_created: projectCreated,
+                  environment,
+                  error: deployError,
+                },
+                `Vercel deployment failed for "${proj.name || project}": ${deployError}`,
+                'error',
+              );
             }
+
+            let depId = depRaw.id;
+            let depUrl = depRaw.url ? `https://${depRaw.url}` : null;
+            let depInspect = depRaw.inspectorUrl || null;
+            let depState = depRaw.readyState || 'QUEUED';
+            let depAliases = Array.isArray(depRaw.alias)
+              ? depRaw.alias.map((a) => (a.startsWith('http') ? a : `https://${a}`))
+              : [];
+
+            // Bounded wait polling (max ~25s) so serverless function never times out
+            if (shouldWait && depId && depState !== 'READY' && depState !== 'ERROR' && depState !== 'CANCELED') {
+              const deadline = Date.now() + 25_000;
+              while (Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 2500));
+                try {
+                  const poll = await fetch(
+                    `https://api.vercel.com/v13/deployments/${encodeURIComponent(depId)}`,
+                    { headers: authHeaders },
+                  );
+                  if (!poll.ok) break;
+                  const pd = (await poll.json()) as {
+                    readyState?: string;
+                    url?: string;
+                    inspectorUrl?: string;
+                    alias?: string[];
+                  };
+                  if (pd.readyState) depState = pd.readyState;
+                  if (pd.url) depUrl = `https://${pd.url}`;
+                  if (pd.inspectorUrl) depInspect = pd.inspectorUrl;
+                  if (Array.isArray(pd.alias) && pd.alias.length > 0) {
+                    depAliases = pd.alias.map((a) => (a.startsWith('http') ? a : `https://${a}`));
+                  }
+                  if (depState === 'READY' || depState === 'ERROR' || depState === 'CANCELED') break;
+                } catch {
+                  break;
+                }
+              }
+            }
+
+            triggeredDeployment = {
+              id: depId,
+              url: depUrl,
+              inspectorUrl: depInspect,
+              readyState: depState,
+              aliases: depAliases,
+              done: depState === 'READY' || depState === 'ERROR' || depState === 'CANCELED',
+            };
           }
+
+          const finalName = proj?.name || project;
+          const predictedProdUrl = `https://${finalName}.vercel.app`;
+          const latestDep = proj?.latestDeployments?.[0] ?? null;
+          const instantDeploymentUrl =
+            triggeredDeployment?.url ||
+            (latestDep?.url ? `https://${latestDep.url}` : null) ||
+            predictedProdUrl;
+          const productionUrl =
+            (triggeredDeployment?.aliases && triggeredDeployment.aliases[0]) ||
+            predictedProdUrl;
+          const readyState = triggeredDeployment?.readyState || latestDep?.readyState || 'UNKNOWN';
+          const isDone =
+            readyState === 'READY' || readyState === 'ERROR' || readyState === 'CANCELED';
 
           return finish(
             true,
             {
               live: true,
-              project: proj?.name || project,
+              project: finalName,
               project_id: proj?.id ?? null,
               project_created: projectCreated,
               github_repo: githubRepo || (proj?.link?.org && proj?.link?.repo ? `${proj.link.org}/${proj.link.repo}` : null),
               environment,
               client_id_verified: true,
+              deployment_url: instantDeploymentUrl,
+              production_url: productionUrl,
+              inspect_url: triggeredDeployment?.inspectorUrl ?? null,
+              aliases: triggeredDeployment?.aliases ?? [],
+              ready_state: readyState,
+              done: isDone,
               deployment: triggeredDeployment,
-              latest_deployment: proj?.latestDeployments?.[0] ?? null,
-              status: triggeredDeployment ? 'deployment_triggered' : 'verified_connected',
+              latest_deployment: latestDep,
+              status: triggeredDeployment
+                ? isDone
+                  ? readyState === 'READY'
+                    ? 'ready'
+                    : 'failed'
+                  : 'building'
+                : 'verified_connected',
+              message: isDone
+                ? `Deployment ${readyState}: ${environment === 'production' ? productionUrl : instantDeploymentUrl}`
+                : `Instant ${environment} link ready (${readyState}): ${environment === 'production' ? productionUrl : instantDeploymentUrl}`,
             },
             triggeredDeployment
-              ? `Triggered ${environment} deployment for "${proj?.name || project}" → ${triggeredDeployment.url || triggeredDeployment.id}`
+              ? `Deployed "${finalName}" (${environment}, ${readyState}) → ${environment === 'production' ? productionUrl : instantDeploymentUrl}`
               : projectCreated
-                ? `Created & linked Vercel project "${proj?.name || project}"`
-                : `Verified live Vercel project "${proj?.name || project}"`,
+                ? `Created & linked Vercel project "${finalName}" → ${productionUrl}`
+                : `Verified live Vercel project "${finalName}" → ${productionUrl}`,
           );
         } catch (err) {
           return finish(
@@ -1103,6 +1225,135 @@ export async function executeMcpToolCall(
             : `VERCEL_CLIENT_ID verified for "${project}". Add VERCEL_TOKEN on Vercel to query/dispatch live deployments.`,
         },
         `Vercel ${environment} deployment checked for "${project}"`,
+      );
+    }
+
+    case 'cortex.add_custom_mcp': {
+      const mcpName = typeof args['name'] === 'string' ? args['name'].trim() : '';
+      const mcpUrl = typeof args['url'] === 'string' ? args['url'].trim() : '';
+      const bearerToken =
+        typeof args['bearer_token'] === 'string' ? args['bearer_token'].trim() : '';
+      const description =
+        typeof args['description'] === 'string' ? args['description'].trim() : '';
+
+      if (!mcpName || !mcpUrl || !isValidHttpUrl(mcpUrl)) {
+        return finish(
+          false,
+          { error: 'Valid "name" and http(s) "url" are required.' },
+          'Invalid cortex.add_custom_mcp payload',
+        );
+      }
+
+      const created = addCustomMcp({
+        ownerUid: ctx.firebaseUser?.uid ?? null,
+        name: mcpName,
+        url: mcpUrl,
+        authMode: bearerToken ? 'bearer' : 'none',
+        bearerToken: bearerToken || undefined,
+        description,
+        source: 'mcp',
+      });
+      return finish(
+        true,
+        {
+          ok: true,
+          custom_mcp: sanitizeCustomMcp(created),
+        },
+        `Added custom MCP "${created.name}" (${created.authMode})`,
+      );
+    }
+
+    case 'cortex.list_custom_mcps': {
+      const list = listCustomMcps(ctx.firebaseUser?.uid ?? null);
+      return finish(
+        true,
+        { count: list.length, custom_mcps: list },
+        `Listed ${list.length} custom MCP server(s)`,
+      );
+    }
+
+    case 'cortex.remove_custom_mcp': {
+      const id = typeof args['id'] === 'string' ? args['id'].trim() : '';
+      const removed = id ? removeCustomMcp(id, ctx.firebaseUser?.uid ?? null) : false;
+      return finish(
+        removed,
+        { ok: removed, id },
+        removed ? `Removed custom MCP "${id}"` : `Custom MCP "${id}" not found`,
+        removed ? 'ok' : 'warning',
+      );
+    }
+
+    case 'cortex.create_project': {
+      const projName = typeof args['name'] === 'string' ? args['name'].trim() : '';
+      if (!projName) {
+        return finish(
+          false,
+          { error: 'Project "name" is required.' },
+          'Invalid cortex.create_project payload',
+        );
+      }
+      const description =
+        typeof args['description'] === 'string' ? args['description'].trim() : '';
+      const html = typeof args['html'] === 'string' ? args['html'] : '';
+      const files = Array.isArray(args['files'])
+        ? (args['files'] as Array<{ path: string; content: string }>)
+        : [];
+      const created = createDisposableProject({
+        ownerUid: ctx.firebaseUser?.uid ?? null,
+        name: projName,
+        description,
+        ttlMinutes: args['ttl_minutes'],
+        html,
+        files,
+      });
+      const base = getAppUrl().replace(/\/+$/, '');
+      const projectUrl = `${base}/p/${created.id}`;
+      return finish(
+        true,
+        {
+          ok: true,
+          is_disposable: true,
+          id: created.id,
+          name: created.name,
+          description: created.description,
+          url: projectUrl,
+          api_url: `${base}/api/projects/${created.id}`,
+          ttl_minutes: created.ttlMinutes,
+          created_at: created.createdAt,
+          expires_at: created.expiresAt,
+          files_count: created.files.length,
+        },
+        `Created disposable project "${created.name}" (TTL ${created.ttlMinutes}m) → ${projectUrl}`,
+      );
+    }
+
+    case 'cortex.list_projects': {
+      const base = getAppUrl().replace(/\/+$/, '');
+      const list = listDisposableProjects(ctx.firebaseUser?.uid ?? null).map((p) => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        url: `${base}/p/${p.id}`,
+        ttl_minutes: p.ttlMinutes,
+        created_at: p.createdAt,
+        expires_at: p.expiresAt,
+        files_count: p.files.length,
+      }));
+      return finish(
+        true,
+        { count: list.length, projects: list },
+        `Listed ${list.length} active disposable project(s)`,
+      );
+    }
+
+    case 'cortex.delete_project': {
+      const id = typeof args['id'] === 'string' ? args['id'].trim() : '';
+      const deleted = id ? deleteDisposableProject(id, ctx.firebaseUser?.uid ?? null) : false;
+      return finish(
+        deleted,
+        { ok: deleted, id },
+        deleted ? `Deleted project "${id}"` : `Project "${id}" not found or expired`,
+        deleted ? 'ok' : 'warning',
       );
     }
 

@@ -33,6 +33,18 @@ import {
   verifyVercelClientIdConnection,
 } from '../server/oauthHelpers.ts';
 import { EXTERNAL_MCPS, PRIMARY_MCPS } from '../server/registry.ts';
+import {
+  addCustomMcp,
+  createDisposableProject,
+  deleteDisposableProject,
+  getDisposableProject,
+  isValidHttpUrl,
+  listCustomMcps,
+  listDisposableProjects,
+  removeCustomMcp,
+  sanitizeCustomMcp,
+  type CustomMcpAuthMode,
+} from '../server/cortexStore.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -576,6 +588,133 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
     if (pathname === '/api/history' && method === 'GET') {
       sendJson(res, 200, { events: getActivityEvents() });
+      return;
+    }
+
+    // 11. Custom MCP servers (none / bearer / oauth / pkce)
+    if (pathname === '/api/custom-mcps' && method === 'GET') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      sendJson(res, 200, { custom_mcps: listCustomMcps(firebaseUser?.uid ?? null) });
+      return;
+    }
+    if (pathname === '/api/custom-mcps' && method === 'POST') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const body = await readJsonBody(req);
+      const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+      const url = typeof body['url'] === 'string' ? body['url'].trim() : '';
+      const rawMode = typeof body['authMode'] === 'string' ? body['authMode'].trim() : 'none';
+      const allowedModes: CustomMcpAuthMode[] = ['none', 'bearer', 'oauth', 'pkce'];
+      const authMode: CustomMcpAuthMode = allowedModes.includes(rawMode as CustomMcpAuthMode)
+        ? (rawMode as CustomMcpAuthMode)
+        : 'none';
+      const bearerToken =
+        typeof body['bearerToken'] === 'string' ? body['bearerToken'].trim() : '';
+      const description =
+        typeof body['description'] === 'string' ? body['description'].trim() : '';
+      if (!name || !url || !isValidHttpUrl(url)) {
+        sendJson(res, 400, { error: 'Valid name and http(s) URL are required.' });
+        return;
+      }
+      const created = addCustomMcp({
+        ownerUid: firebaseUser?.uid ?? null,
+        name,
+        url,
+        authMode,
+        bearerToken: bearerToken || undefined,
+        description,
+        source: 'app',
+      });
+      sendJson(res, 201, { ok: true, custom_mcp: sanitizeCustomMcp(created) });
+      return;
+    }
+    if (pathname.startsWith('/api/custom-mcps/') && method === 'DELETE') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const id = pathname.slice('/api/custom-mcps/'.length).trim();
+      const removed = id ? removeCustomMcp(id, firebaseUser?.uid ?? null) : false;
+      sendJson(res, removed ? 200 : 404, { ok: removed, id });
+      return;
+    }
+
+    // 12. Timed disposable projects (5 min to 30 days max)
+    if (pathname === '/api/projects' && method === 'GET') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const projects = listDisposableProjects(firebaseUser?.uid ?? null).map((p) => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        html: p.html,
+        files: p.files,
+        ttlMinutes: p.ttlMinutes,
+        createdAt: p.createdAt,
+        expiresAt: p.expiresAt,
+        url: `${baseUrl}/p/${p.id}`,
+      }));
+      sendJson(res, 200, { projects });
+      return;
+    }
+    if (pathname === '/api/projects' && method === 'POST') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const body = await readJsonBody(req);
+      const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+      if (!name) {
+        sendJson(res, 400, { error: 'Project name is required.' });
+        return;
+      }
+      const created = createDisposableProject({
+        ownerUid: firebaseUser?.uid ?? null,
+        name,
+        description: typeof body['description'] === 'string' ? body['description'] : '',
+        ttlMinutes: body['ttlMinutes'],
+        html: typeof body['html'] === 'string' ? body['html'] : '',
+        files: Array.isArray(body['files']) ? (body['files'] as Array<{ path: string; content: string }>) : [],
+      });
+      sendJson(res, 201, {
+        ok: true,
+        project: {
+          id: created.id,
+          name: created.name,
+          description: created.description,
+          html: created.html,
+          files: created.files,
+          ttlMinutes: created.ttlMinutes,
+          createdAt: created.createdAt,
+          expiresAt: created.expiresAt,
+          url: `${baseUrl}/p/${created.id}`,
+        },
+      });
+      return;
+    }
+    if (pathname.startsWith('/api/projects/') && method === 'GET') {
+      const id = pathname.slice('/api/projects/'.length).trim();
+      const lookup = getDisposableProject(id);
+      if (lookup.expired) {
+        sendJson(res, 410, { error: 'This disposable project has expired and been removed.', expired: true });
+        return;
+      }
+      if (!lookup.found || !lookup.project) {
+        sendJson(res, 404, { error: 'Disposable project not found or expired.', expired: false });
+        return;
+      }
+      sendJson(res, 200, {
+        project: {
+          id: lookup.project.id,
+          name: lookup.project.name,
+          description: lookup.project.description,
+          html: lookup.project.html,
+          files: lookup.project.files,
+          ttlMinutes: lookup.project.ttlMinutes,
+          createdAt: lookup.project.createdAt,
+          expiresAt: lookup.project.expiresAt,
+          url: `${baseUrl}/p/${lookup.project.id}`,
+        },
+      });
+      return;
+    }
+    if (pathname.startsWith('/api/projects/') && method === 'DELETE') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const id = pathname.slice('/api/projects/'.length).trim();
+      const deleted = id ? deleteDisposableProject(id, firebaseUser?.uid ?? null) : false;
+      sendJson(res, deleted ? 200 : 404, { ok: deleted, id });
       return;
     }
 

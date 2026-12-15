@@ -218,3 +218,119 @@ export async function deleteUserSecret(userId: string, provider: string): Promis
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+export async function saveUserCustomMcp(
+  userId: string,
+  item: {
+    id: string;
+    name: string;
+    url: string;
+    authMode: 'none' | 'bearer' | 'oauth' | 'pkce';
+    bearerHint?: string | null;
+    description?: string;
+    source?: 'app' | 'mcp';
+    createdAt: string;
+  },
+): Promise<void> {
+  const path = `users/${userId}/customMcps/${item.id}`;
+  try {
+    await setDoc(doc(db, 'users', userId, 'customMcps', item.id), {
+      id: item.id,
+      ownerId: userId,
+      name: item.name.slice(0, 80),
+      url: item.url,
+      authMode: item.authMode,
+      ...(item.bearerHint ? { bearerHint: item.bearerHint } : {}),
+      description: (item.description || '').slice(0, 300),
+      source: item.source || 'app',
+      createdAt: item.createdAt,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteUserCustomMcp(userId: string, mcpId: string): Promise<void> {
+  const path = `users/${userId}/customMcps/${mcpId}`;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'customMcps', mcpId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function saveDisposableProjectDoc(
+  userId: string,
+  project: {
+    id: string;
+    name: string;
+    description: string;
+    html: string;
+    files: Array<{ path: string; content: string }>;
+    ttlMinutes: number;
+    createdAt: string;
+    expiresAt: string;
+  },
+): Promise<void> {
+  const path = `disposableProjects/${project.id}`;
+  try {
+    await setDoc(doc(db, 'disposableProjects', project.id), {
+      id: project.id,
+      ownerId: userId,
+      name: project.name.slice(0, 120),
+      description: project.description.slice(0, 500),
+      html: project.html,
+      files: project.files,
+      ttlMinutes: Math.max(5, Math.min(43200, Math.round(project.ttlMinutes))),
+      createdAt: project.createdAt,
+      expiresAt: project.expiresAt,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function getDisposableProjectDoc(projectId: string) {
+  try {
+    const snap = await getDoc(doc(db, 'disposableProjects', projectId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      id: string;
+      name: string;
+      description?: string;
+      html?: string;
+      files?: Array<{ path: string; content: string }>;
+      ttlMinutes: number;
+      createdAt: string;
+      expiresAt: string;
+    };
+    if (Date.parse(data.expiresAt) <= Date.now()) {
+      return { expired: true as const, project: null };
+    }
+    return {
+      expired: false as const,
+      project: {
+        id: data.id,
+        name: data.name,
+        description: data.description || '',
+        html: data.html || '',
+        files: Array.isArray(data.files) ? data.files : [],
+        ttlMinutes: data.ttlMinutes,
+        createdAt: data.createdAt,
+        expiresAt: data.expiresAt,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteDisposableProjectDoc(projectId: string): Promise<void> {
+  const path = `disposableProjects/${projectId}`;
+  try {
+    await deleteDoc(doc(db, 'disposableProjects', projectId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+

@@ -145,6 +145,32 @@ service cloud.firestore {
           && request.resource.data.updatedAt.size() <= 40;
         allow delete: if isValidId(userId) && isValidId(providerId) && isOwner(userId);
       }
+
+      // User's custom MCP server definitions
+      match /customMcps/{mcpId} {
+        allow get: if isValidId(userId) && isValidId(mcpId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create, update: if isValidId(userId) && isValidId(mcpId) && isOwner(userId)
+          && request.resource.data.keys().hasAll(['id', 'ownerId', 'name', 'url', 'authMode', 'createdAt'])
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.id == mcpId
+          && request.resource.data.authMode in ['none', 'bearer', 'oauth', 'pkce'];
+        allow delete: if isValidId(userId) && isValidId(mcpId) && isOwner(userId);
+      }
+    }
+
+    // Timed disposable projects (5 minutes to 30 days max), readable by direct link ID
+    match /disposableProjects/{projectId} {
+      allow get: if isValidId(projectId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(projectId) && isSignedIn()
+        && request.resource.data.keys().hasAll(['id', 'ownerId', 'name', 'ttlMinutes', 'createdAt', 'expiresAt'])
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.ttlMinutes is number
+        && request.resource.data.ttlMinutes >= 5
+        && request.resource.data.ttlMinutes <= 43200;
+      allow update: if false;
+      allow delete: if isValidId(projectId) && isSignedIn() && resource.data.ownerId == request.auth.uid;
     }
   }
 }

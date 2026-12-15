@@ -128,3 +128,27 @@ export interface SavedAppItem {
   entry: string;
   repo?: string;
 }
+
+export interface CustomMcpServer {
+  id: string;
+  name: string;
+  url: string;
+  authMode: 'none' | 'bearer' | 'oauth' | 'pkce';
+  bearerHint?: string | null;
+  description?: string;
+  source?: 'app' | 'mcp';
+  createdAt: string;
+}
+
+export interface DisposableProject {
+  id: string;
+  name: string;
+  description: string;
+  html: string;
+  files: Array<{ path: string; content: string }>;
+  ttlMinutes: number;
+  createdAt: string;
+  expiresAt: string;
+  url?: string;
+}
+

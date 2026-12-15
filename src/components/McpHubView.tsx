@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import {
   Check,
+  Clock,
   Copy,
+  ExternalLink,
   KeyRound,
   LogOut,
   MessageSquare,
   Plus,
   RefreshCw,
+  Server,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
@@ -14,6 +17,8 @@ import { McpIcon } from './McpIcon';
 import type {
   AppView,
   BearerTokenMeta,
+  CustomMcpServer,
+  DisposableProject,
   EnvReadinessVar,
   GithubConnectionStatus,
   McpServerItem,
@@ -24,8 +29,12 @@ import { callMcpTool } from '../lib/mcpClient';
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import {
   deleteConnectionRecord,
+  deleteDisposableProjectDoc,
   deleteTokenMetaRecord,
+  deleteUserCustomMcp,
   deleteUserSecret,
+  saveDisposableProjectDoc,
+  saveUserCustomMcp,
   saveUserSecret,
   syncConnectionRecord,
   syncTokenMetaRecord,
@@ -33,6 +42,8 @@ import {
 
 interface McpHubViewProps {
   mcps: McpServerItem[];
+  customMcps: CustomMcpServer[];
+  disposableProjects: DisposableProject[];
   github: GithubConnectionStatus | null;
   vercel: VercelConnectionStatus | null;
   envVars: EnvReadinessVar[];
@@ -48,6 +59,8 @@ interface McpHubViewProps {
 
 export function McpHubView({
   mcps,
+  customMcps,
+  disposableProjects,
   github,
   vercel,
   envVars,
@@ -71,8 +84,95 @@ export function McpHubView({
   const [showVercelForm, setShowVercelForm] = useState(false);
   const [vercelTokenInput, setVercelTokenInput] = useState('');
   const [savingVercel, setSavingVercel] = useState(false);
+  const [customMcpName, setCustomMcpName] = useState('');
+  const [customMcpUrl, setCustomMcpUrl] = useState('');
+  const [customMcpAuth, setCustomMcpAuth] = useState<'none' | 'bearer' | 'oauth' | 'pkce'>('bearer');
+  const [customMcpToken, setCustomMcpToken] = useState('');
+  const [customMcpMsg, setCustomMcpMsg] = useState<string | null>(null);
+  const [newProjName, setNewProjName] = useState('');
+  const [newProjTtl, setNewProjTtl] = useState(60);
+  const [newProjMsg, setNewProjMsg] = useState<string | null>(null);
 
   const endpointUrl = `${window.location.origin}/api/mcp`;
+
+  const handleAddCustomMcp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customMcpName.trim() || !customMcpUrl.trim()) return;
+    setCustomMcpMsg(null);
+    const fbToken = await getFreshIdToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
+    const resp = await fetch('/api/custom-mcps', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: customMcpName.trim(),
+        url: customMcpUrl.trim(),
+        authMode: customMcpAuth,
+        bearerToken: customMcpAuth === 'bearer' ? customMcpToken.trim() : undefined,
+      }),
+    });
+    const data = (await resp.json()) as { ok?: boolean; error?: string; custom_mcp?: CustomMcpServer };
+    if (!resp.ok || !data.custom_mcp) {
+      setCustomMcpMsg(data.error || 'Could not add custom MCP server.');
+      return;
+    }
+    if (user) {
+      void saveUserCustomMcp(user.uid, data.custom_mcp);
+    }
+    setCustomMcpName('');
+    setCustomMcpUrl('');
+    setCustomMcpToken('');
+    setCustomMcpMsg(`Added "${data.custom_mcp.name}" (${data.custom_mcp.authMode}).`);
+    onRefresh();
+  };
+
+  const handleRemoveCustomMcp = async (id: string) => {
+    const fbToken = await getFreshIdToken();
+    const headers: Record<string, string> = {};
+    if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
+    await fetch(`/api/custom-mcps/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
+    if (user) void deleteUserCustomMcp(user.uid, id);
+    onRefresh();
+  };
+
+  const handleCreateDisposableProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProjName.trim()) return;
+    setNewProjMsg(null);
+    const fbToken = await getFreshIdToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
+    const resp = await fetch('/api/projects', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: newProjName.trim(),
+        ttlMinutes: Math.max(5, Math.min(43200, newProjTtl)),
+        description: 'Created in Cortex MCP Hub',
+      }),
+    });
+    const data = (await resp.json()) as { ok?: boolean; error?: string; project?: DisposableProject };
+    if (!resp.ok || !data.project) {
+      setNewProjMsg(data.error || 'Could not create project.');
+      return;
+    }
+    if (user) {
+      void saveDisposableProjectDoc(user.uid, data.project);
+    }
+    setNewProjName('');
+    setNewProjMsg(`Created: ${data.project.url || `${window.location.origin}/p/${data.project.id}`}`);
+    onRefresh();
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    const fbToken = await getFreshIdToken();
+    const headers: Record<string, string> = {};
+    if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
+    await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
+    if (user) void deleteDisposableProjectDoc(id);
+    onRefresh();
+  };
 
   const copyText = (text: string, key: string) => {
     navigator.clipboard.writeText(text);
@@ -650,6 +750,204 @@ export function McpHubView({
               </div>
             ))}
           </div>
+        </section>
+
+        {/* Custom MCP Servers */}
+        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <Server size={16} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Custom MCP Servers ({customMcps.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Connect any external MCP endpoint with None, Bearer Token, OAuth, or PKCE. AI clients can also add Bearer MCPs via <span className="font-mono text-[#a79bfa]">cortex.add_custom_mcp</span>.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleAddCustomMcp} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <input
+              type="text"
+              value={customMcpName}
+              onChange={(e) => setCustomMcpName(e.target.value)}
+              placeholder="Server name"
+              className="sm:col-span-3 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+            />
+            <input
+              type="url"
+              value={customMcpUrl}
+              onChange={(e) => setCustomMcpUrl(e.target.value)}
+              placeholder="https://your-mcp.example.com/mcp"
+              className="sm:col-span-4 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+            />
+            <select
+              value={customMcpAuth}
+              onChange={(e) => setCustomMcpAuth(e.target.value as 'none' | 'bearer' | 'oauth' | 'pkce')}
+              className="sm:col-span-2 h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+            >
+              <option value="bearer">Bearer</option>
+              <option value="pkce">PKCE</option>
+              <option value="oauth">OAuth</option>
+              <option value="none">No Auth</option>
+            </select>
+            <button
+              type="submit"
+              className="sm:col-span-3 h-9 px-3 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus size={13} />
+              Add Custom MCP
+            </button>
+            {customMcpAuth === 'bearer' && (
+              <input
+                type="password"
+                value={customMcpToken}
+                onChange={(e) => setCustomMcpToken(e.target.value)}
+                placeholder="Bearer token (stored server-side, masked in UI)"
+                className="sm:col-span-12 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+              />
+            )}
+          </form>
+
+          {customMcpMsg && (
+            <div className="rounded-lg bg-[#8b7cf6]/10 border border-[#8b7cf6]/30 px-3 py-2 text-xs text-[#c4b5fd]">
+              {customMcpMsg}
+            </div>
+          )}
+
+          {customMcps.length > 0 && (
+            <div className="divide-y divide-slate-200 dark:divide-[#212538] border border-slate-200 dark:border-[#212538] rounded-lg">
+              {customMcps.map((m) => (
+                <div key={m.id} className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2 truncate">
+                      <span>{m.name}</span>
+                      <span className="text-[10px] font-mono text-[#a79bfa] uppercase">{m.authMode}</span>
+                      {m.source === 'mcp' && (
+                        <span className="text-[10px] font-mono text-emerald-400">via AI</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 truncate">
+                      {m.url}{m.bearerHint ? ` · ${m.bearerHint}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveCustomMcp(m.id)}
+                    className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer shrink-0"
+                    title="Remove custom MCP"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Timed Disposable Projects */}
+        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <Clock size={16} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Disposable Projects ({disposableProjects.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Timed projects stored with a shareable <span className="font-mono text-[#a79bfa]">/p/:id</span> link (5 minutes minimum, 1 month maximum). Created by AI via <span className="font-mono text-[#a79bfa]">cortex.create_project</span>.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleCreateDisposableProject} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={newProjName}
+              onChange={(e) => setNewProjName(e.target.value)}
+              placeholder="Project name (e.g. demo-landing)"
+              className="flex-1 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+            />
+            <select
+              value={newProjTtl}
+              onChange={(e) => setNewProjTtl(Number(e.target.value))}
+              className="h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+            >
+              <option value={5}>5 minutes</option>
+              <option value={30}>30 minutes</option>
+              <option value={60}>1 hour</option>
+              <option value={1440}>1 day</option>
+              <option value={10080}>7 days</option>
+              <option value={43200}>1 month (30d max)</option>
+            </select>
+            <button
+              type="submit"
+              className="h-9 px-4 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Plus size={13} />
+              Create Project
+            </button>
+          </form>
+
+          {newProjMsg && (
+            <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300 truncate">
+              {newProjMsg}
+            </div>
+          )}
+
+          {disposableProjects.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {disposableProjects.map((p) => {
+                const projectUrl = p.url || `${window.location.origin}/p/${p.id}`;
+                const minsLeft = Math.max(0, Math.round((Date.parse(p.expiresAt) - Date.now()) / 60000));
+                return (
+                  <div
+                    key={p.id}
+                    className="rounded-xl bg-slate-50 dark:bg-[#141724] border border-slate-200 dark:border-[#23273a] p-3.5 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          {p.name}
+                        </div>
+                        <div className="text-[10.5px] font-mono text-amber-400">
+                          {minsLeft >= 1440
+                            ? `${Math.floor(minsLeft / 1440)}d left`
+                            : minsLeft >= 60
+                              ? `${Math.floor(minsLeft / 60)}h left`
+                              : `${minsLeft}m left`} · {p.files.length} files
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteProject(p.id)}
+                        className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer shrink-0"
+                        title="Delete project"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={`/p/${p.id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#8b7cf6] text-white text-[11px] font-medium"
+                      >
+                        <ExternalLink size={11} />
+                        Open
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => copyText(projectUrl, `prj_${p.id}`)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-200 dark:bg-[#1e2236] text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        {copiedKey === `prj_${p.id}` ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                        Copy URL
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* Saved Account Apps */}

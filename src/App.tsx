@@ -10,6 +10,7 @@ import { FilesView } from './components/FilesView';
 import { HistoryView } from './components/HistoryView';
 import { OAuthCenter } from './components/OAuthCenter';
 import { LandingPage } from './components/LandingPage';
+import { DisposableProjectView } from './components/DisposableProjectView';
 import { CortexLogo } from './components/CortexLogo';
 import { useFirebaseAuth } from './context/FirebaseContext';
 import { callMcpRpc, callMcpTool } from './lib/mcpClient';
@@ -25,6 +26,8 @@ import type {
   AppView,
   BearerTokenMeta,
   ChatMessage,
+  CustomMcpServer,
+  DisposableProject,
   EnvReadinessVar,
   GithubConnectionStatus,
   McpServerItem,
@@ -74,12 +77,18 @@ export default function App() {
 
   // Server-backed MCP & auth state
   const [mcps, setMcps] = useState<McpServerItem[]>([]);
+  const [customMcps, setCustomMcps] = useState<CustomMcpServer[]>([]);
+  const [disposableProjects, setDisposableProjects] = useState<DisposableProject[]>([]);
   const [tools, setTools] = useState<McpToolItem[]>([]);
   const [github, setGithub] = useState<GithubConnectionStatus | null>(null);
   const [vercel, setVercel] = useState<VercelConnectionStatus | null>(null);
   const [envVars, setEnvVars] = useState<EnvReadinessVar[]>([]);
   const [tokens, setTokens] = useState<BearerTokenMeta[]>([]);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
+
+  const sharedProjectId = window.location.pathname.startsWith('/p/')
+    ? decodeURIComponent(window.location.pathname.slice(3).replace(/\/+$/, ''))
+    : '';
 
   // Workspace local state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -208,16 +217,20 @@ export default function App() {
       const authHeaders: Record<string, string> = fbToken
         ? { Authorization: `Bearer ${fbToken}` }
         : {};
-      const [mcpRes, toolsRes, connRes, envRes, tokRes, histRes] = await Promise.all([
+      const [mcpRes, toolsRes, connRes, envRes, tokRes, histRes, customRes, projRes] = await Promise.all([
         callMcpTool<{ mcps: McpServerItem[] }>('cortex.list_external_mcps', {}),
         callMcpRpc<{ tools: McpToolItem[] }>('tools/list'),
         fetch('/api/connections', { credentials: 'include', headers: authHeaders }).then((r) => r.json()),
         fetch('/api/env/readiness').then((r) => r.json()),
         fetch('/api/tokens').then((r) => r.json()),
         fetch('/api/history').then((r) => r.json()),
+        fetch('/api/custom-mcps', { headers: authHeaders }).then((r) => r.json()).catch(() => ({ custom_mcps: [] })),
+        fetch('/api/projects', { headers: authHeaders }).then((r) => r.json()).catch(() => ({ projects: [] })),
       ]);
 
       if (mcpRes.data?.mcps) setMcps(mcpRes.data.mcps);
+      if (Array.isArray(customRes?.custom_mcps)) setCustomMcps(customRes.custom_mcps);
+      if (Array.isArray(projRes?.projects)) setDisposableProjects(projRes.projects);
       if (toolsRes.result?.tools) setTools(toolsRes.result.tools);
       if (connRes?.github) {
         setGithub((prev) =>
@@ -301,6 +314,19 @@ export default function App() {
       void refreshServerState();
     }
   };
+
+  // Public disposable project links (/p/:id) work directly without requiring sign-in
+  if (sharedProjectId) {
+    return (
+      <DisposableProjectView
+        projectId={sharedProjectId}
+        onGoHome={() => {
+          window.history.pushState({}, '', '/');
+          setActiveView('hub');
+        }}
+      />
+    );
+  }
 
   // Prevent flash of landing or workspace before Firebase auth resolves
   if (!authReady) {
@@ -406,6 +432,8 @@ export default function App() {
       {activeView === 'hub' && (
         <McpHubView
           mcps={mcps}
+          customMcps={customMcps}
+          disposableProjects={disposableProjects}
           github={github}
           vercel={vercel}
           envVars={envVars}

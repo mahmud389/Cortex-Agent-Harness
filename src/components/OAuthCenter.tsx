@@ -143,6 +143,7 @@ export function OAuthCenter({
       const savedVercelToken = user ? await getUserSecret(user.uid, 'vercel') : null;
       const resp = await fetch('/api/oauth/approve', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${fbToken}`,

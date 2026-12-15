@@ -207,7 +207,7 @@ export async function executeMcpToolCall(
           },
           connections: {
             github_pkce_verified: gh.verified,
-            github_live_token_available: Boolean(getGithubAccessToken()),
+            github_live_token_available: gh.live_token_available,
             vercel_client_id_verified: vc.verified,
             vercel_token_configured: vc.token_configured,
           },

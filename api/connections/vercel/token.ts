@@ -11,9 +11,10 @@ interface VercelRequest extends IncomingMessage {
   body?: unknown;
 }
 
-interface VercelResponse extends ServerResponse {
-  status: (code: number) => VercelResponse;
-  json: (data: unknown) => void;
+function sendJson(res: ServerResponse, status: number, data: unknown) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(data));
 }
 
 async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>> {
@@ -40,11 +41,11 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
   }
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export default async function handler(req: VercelRequest, res: ServerResponse) {
   try {
     const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
     if (!firebaseUser) {
-      res.status(401).json({ error: 'Sign in with Google first to manage your Vercel token.' });
+      sendJson(res, 401, { error: 'Sign in with Google first to manage your Vercel token.' });
       return;
     }
 
@@ -57,7 +58,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         summary: `Removed Vercel token for ${firebaseUser.email || firebaseUser.uid.slice(0, 8)}`,
         durationMs: 1,
       });
-      res.status(200).json({
+      sendJson(res, 200, {
         ok: true,
         vercel: verifyVercelClientIdConnection(undefined, firebaseUser.uid),
       });
@@ -68,7 +69,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const body = await readJsonBody(req);
       const rawToken = typeof body['token'] === 'string' ? body['token'].trim() : '';
       if (!rawToken || rawToken.length < 10) {
-        res.status(400).json({ error: 'Enter a valid Vercel personal access token.' });
+        sendJson(res, 400, { error: 'Enter a valid Vercel personal access token.' });
         return;
       }
 
@@ -76,12 +77,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         headers: {
           Authorization: `Bearer ${rawToken}`,
           Accept: 'application/json',
+          'User-Agent': 'Cortex-MCP-Gateway',
         },
       });
       if (!userResp.ok) {
         const errText = await userResp.text().catch(() => '');
-        res.status(400).json({
-          error: `Vercel rejected this token (HTTP ${userResp.status}). Check that it is valid and active.${errText ? '' : ''}`,
+        sendJson(res, 400, {
+          error: `Vercel rejected this token (HTTP ${userResp.status}). Check that it is valid and active.`,
+          ...(errText ? { details: errText.slice(0, 200) } : {}),
         });
         return;
       }
@@ -101,7 +104,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         summary: `Vercel token verified for ${profile.username ? `@${profile.username}` : firebaseUser.email || firebaseUser.uid.slice(0, 8)}`,
         durationMs: 120,
       });
-      res.status(200).json({
+      sendJson(res, 200, {
         ok: true,
         vercel: verifyVercelClientIdConnection(undefined, firebaseUser.uid),
         account: profile,
@@ -109,9 +112,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
-    res.status(405).json({ error: 'Method not allowed. Use POST or DELETE.' });
+    sendJson(res, 405, { error: 'Method not allowed. Use POST or DELETE.' });
   } catch (err) {
-    res.status(500).json({
+    sendJson(res, 500, {
       error: err instanceof Error ? err.message : 'Unexpected server error verifying Vercel token.',
     });
   }

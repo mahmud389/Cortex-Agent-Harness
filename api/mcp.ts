@@ -7,9 +7,10 @@ interface VercelRequest extends IncomingMessage {
   body?: unknown;
 }
 
-interface VercelResponse extends ServerResponse {
-  status: (code: number) => VercelResponse;
-  json: (data: unknown) => void;
+function sendJson(res: ServerResponse, status: number, data: unknown) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(data));
 }
 
 async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>> {
@@ -36,27 +37,33 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
   }
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
-  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
-  const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
-  const context = {
-    source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'vercel-serverless',
-    firebaseUser,
-    bearerTokenLabel: bearerMeta?.label ?? null,
-  };
+export default async function handler(req: VercelRequest, res: ServerResponse) {
+  try {
+    const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
+    const context = {
+      source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'vercel-serverless',
+      firebaseUser,
+      bearerTokenLabel: bearerMeta?.label ?? null,
+    };
 
-  if (req.method === 'GET') {
-    const status = await executeMcpToolCall('cortex.get_platform_status', {}, context);
-    res.status(200).json(status.data);
-    return;
+    if (req.method === 'GET') {
+      const status = await executeMcpToolCall('cortex.get_platform_status', {}, context);
+      sendJson(res, 200, status.data);
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await handleJsonRpcMessage(body, context);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    sendJson(res, 405, { error: 'Method not allowed. Use GET or POST.' });
+  } catch (err) {
+    sendJson(res, 500, {
+      error: err instanceof Error ? err.message : 'Unexpected MCP server error',
+    });
   }
-
-  if (req.method === 'POST') {
-    const body = await readJsonBody(req);
-    const result = await handleJsonRpcMessage(body, context);
-    res.status(200).json(result);
-    return;
-  }
-
-  res.status(405).json({ error: 'Method not allowed. Use GET or POST.' });
 }

@@ -16,9 +16,10 @@ interface VercelRequest extends IncomingMessage {
   query?: Record<string, string | string[] | undefined>;
 }
 
-interface VercelResponse extends ServerResponse {
-  status: (code: number) => VercelResponse;
-  send: (body: string) => void;
+function sendHtml(res: ServerResponse, status: number, html: string) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.end(html);
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -34,11 +35,24 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return out;
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
-  const q = req.query || {};
-  const error = typeof q['error'] === 'string' ? q['error'] : undefined;
-  const code = typeof q['code'] === 'string' ? q['code'] : undefined;
-  const state = typeof q['state'] === 'string' ? q['state'] : undefined;
+function getQueryParam(req: VercelRequest, name: string): string | undefined {
+  const q = req.query?.[name];
+  if (typeof q === 'string') return q;
+  if (req.url) {
+    try {
+      const parsed = new URL(req.url, 'http://localhost');
+      return parsed.searchParams.get(name) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export default async function handler(req: VercelRequest, res: ServerResponse) {
+  const error = getQueryParam(req, 'error');
+  const code = getQueryParam(req, 'code');
+  const state = getQueryParam(req, 'state');
   const cookies = parseCookies(req.headers.cookie);
   const stateNonce = cookies[STATE_COOKIE_NAME];
 
@@ -47,25 +61,42 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const pending = consumeOAuthState(state, stateNonce);
   if (error || !code || !pending) {
     res.setHeader('Set-Cookie', clearStateCookie);
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.status(400).send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth PKCE state'));
+    sendHtml(res, 400, renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth PKCE state'));
     return;
   }
 
   try {
+    const clientId = process.env['GITHUB_CLIENT_ID']?.trim() || '';
+    const clientSecret = process.env['GITHUB_CLIENT_SECRET']?.trim() || '';
+    const redirectUri = getRedirectUri('/auth/callback');
+
+    if (!clientId || !clientSecret) {
+      res.setHeader('Set-Cookie', clearStateCookie);
+      sendHtml(
+        res,
+        500,
+        renderOAuthCallbackHtml(
+          false,
+          'Missing GITHUB_CLIENT_ID or GITHUB_CLIENT_SECRET in Vercel environment variables.',
+        ),
+      );
+      return;
+    }
+
     const tokenResp = await fetch(GITHUB_TOKEN_URL, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': 'Cortex-MCP-Gateway',
       },
       body: new URLSearchParams({
         grant_type: 'authorization_code',
-        client_id: process.env['GITHUB_CLIENT_ID'] || '',
-        client_secret: process.env['GITHUB_CLIENT_SECRET'] || '',
+        client_id: clientId,
+        client_secret: clientSecret,
         code,
         code_verifier: pending.codeVerifier,
-        redirect_uri: getRedirectUri('/auth/callback'),
+        redirect_uri: redirectUri,
       }),
     });
 
@@ -73,9 +104,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       access_token?: string;
       scope?: string;
       error?: string;
+      error_description?: string;
     };
+
     if (!tokenResp.ok || !tokenData.access_token) {
-      throw new Error(tokenData.error || 'Token exchange failed');
+      const detail = tokenData.error_description
+        ? `${tokenData.error || 'error'}: ${tokenData.error_description}`
+        : tokenData.error || `GitHub HTTP ${tokenResp.status}`;
+      res.setHeader('Set-Cookie', clearStateCookie);
+      sendHtml(res, 400, renderOAuthCallbackHtml(false, `GitHub token exchange failed — ${detail}`));
+      return;
     }
 
     let login = 'github-user';
@@ -84,6 +122,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         headers: {
           Authorization: `Bearer ${tokenData.access_token}`,
           Accept: 'application/vnd.github+json',
+          'User-Agent': 'Cortex-MCP-Gateway',
         },
       });
       if (userResp.ok) {
@@ -115,12 +154,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       clearStateCookie,
       `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionId)}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=${7 * 24 * 60 * 60}`,
     ]);
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.status(200).send(renderOAuthCallbackHtml(true));
+    sendHtml(res, 200, renderOAuthCallbackHtml(true));
   } catch (err) {
-    console.error('OAuth callback error:', err);
+    const msg = err instanceof Error ? err.message : 'Unexpected token exchange error';
     res.setHeader('Set-Cookie', clearStateCookie);
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.status(500).send(renderOAuthCallbackHtml(false, 'Token exchange failed'));
+    sendHtml(res, 500, renderOAuthCallbackHtml(false, `Token exchange error: ${msg}`));
   }
 }

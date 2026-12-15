@@ -64,11 +64,19 @@ export function getAllMcpTools() {
   return [...gateway, ...platform];
 }
 
+function resolveGithubToken(ctx: McpCallContext): string | null {
+  return ctx.pkceClaims?.githubToken || getGithubAccessToken() || null;
+}
+
+function resolveVercelToken(ctx: McpCallContext): string | null {
+  return ctx.pkceClaims?.vercelToken || getUserVercelToken(ctx.firebaseUser?.uid) || null;
+}
+
 function resolveGithubStatus(ctx: McpCallContext) {
   const base = verifyGithubPkceConnection();
-  const hasEnvToken = Boolean(getGithubAccessToken());
+  const hasLiveToken = Boolean(resolveGithubToken(ctx));
   if (base.verified) {
-    return { ...base, live_token_available: hasEnvToken };
+    return { ...base, live_token_available: hasLiveToken };
   }
   if (ctx.pkceClaims?.githubLogin) {
     return {
@@ -79,29 +87,39 @@ function resolveGithubStatus(ctx: McpCallContext) {
       pkce_verified: true,
       scopes: ctx.pkceClaims.scopes?.length ? ctx.pkceClaims.scopes : ['read:user', 'repo'],
       account: ctx.pkceClaims.githubLogin,
-      live_token_available: hasEnvToken,
+      live_token_available: hasLiveToken,
       reason: undefined,
     };
   }
-  return { ...base, live_token_available: hasEnvToken };
+  return { ...base, live_token_available: hasLiveToken };
 }
 
 function resolveVercelStatus(ctx: McpCallContext, expectedClientId?: string) {
   const base = verifyVercelClientIdConnection(expectedClientId, ctx.firebaseUser?.uid);
+  const hasLiveToken = Boolean(resolveVercelToken(ctx));
   if (base.verified) {
-    return base;
+    return {
+      ...base,
+      token_configured: hasLiveToken || base.token_configured,
+      client_id_required: false,
+      client_id_format_valid: true,
+      client_id_matched: true,
+    };
   }
-  if (ctx.pkceClaims?.vercelUsername) {
+  if (ctx.pkceClaims?.vercelUsername || hasLiveToken) {
     return {
       ...base,
       connected: true,
       verified: true,
-      token_configured: true,
+      token_configured: hasLiveToken,
       auth_mode: 'user_token' as const,
-      masked_client_id: base.masked_client_id || `pkce:${ctx.pkceClaims.vercelUsername}`,
+      client_id_required: false,
+      client_id_format_valid: true,
+      client_id_matched: true,
+      masked_client_id: base.masked_client_id || (ctx.pkceClaims?.vercelUsername ? `pkce:${ctx.pkceClaims.vercelUsername}` : 'token:active'),
       account: {
-        username: ctx.pkceClaims.vercelUsername,
-        email: ctx.pkceClaims.email ?? null,
+        username: ctx.pkceClaims?.vercelUsername || null,
+        email: ctx.pkceClaims?.email ?? null,
         name: null,
       },
       reason: undefined,
@@ -328,7 +346,7 @@ export async function executeMcpToolCall(
     case 'github.list_repos':
     case 'list_repositories': {
       const gh = resolveGithubStatus(ctx);
-      const accessToken = getGithubAccessToken();
+      const accessToken = resolveGithubToken(ctx);
       if (!gh.verified && !accessToken) {
         return finish(
           false,
@@ -418,7 +436,7 @@ export async function executeMcpToolCall(
     case 'github.push_files':
     case 'push_to_github': {
       const gh = resolveGithubStatus(ctx);
-      const accessToken = getGithubAccessToken();
+      const accessToken = resolveGithubToken(ctx);
       if (!gh.verified && !accessToken) {
         return finish(
           false,
@@ -517,19 +535,30 @@ export async function executeMcpToolCall(
       const expected =
         typeof args['expected_client_id'] === 'string' ? args['expected_client_id'] : undefined;
       const result = resolveVercelStatus(ctx, expected);
-      const vercelToken = getUserVercelToken(ctx.firebaseUser?.uid);
+      const vercelToken = resolveVercelToken(ctx);
       let liveProjectsCount: number | null = null;
+      let liveProjects: Array<{ id?: string; name?: string; framework?: string | null }> = [];
 
       if (result.verified && vercelToken) {
         try {
           const resp = await fetch('https://api.vercel.com/v9/projects?limit=10', {
             headers: {
               Authorization: `Bearer ${vercelToken}`,
+              'User-Agent': 'Cortex-MCP-Gateway',
             },
           });
           if (resp.ok) {
-            const data = (await resp.json()) as { projects?: unknown[] };
-            liveProjectsCount = Array.isArray(data.projects) ? data.projects.length : 0;
+            const data = (await resp.json()) as {
+              projects?: Array<{ id?: string; name?: string; framework?: string | null }>;
+            };
+            if (Array.isArray(data.projects)) {
+              liveProjectsCount = data.projects.length;
+              liveProjects = data.projects.map((p) => ({
+                id: p.id,
+                name: p.name,
+                framework: p.framework ?? null,
+              }));
+            }
           }
         } catch {
           // Leave liveProjectsCount null on network error
@@ -540,7 +569,9 @@ export async function executeMcpToolCall(
         true,
         {
           ...result,
-          ...(liveProjectsCount !== null ? { live_projects_accessible: liveProjectsCount } : {}),
+          ...(liveProjectsCount !== null
+            ? { live_projects_accessible: liveProjectsCount, projects: liveProjects }
+            : {}),
         },
         result.verified
           ? `Vercel connected via ${result.auth_mode === 'user_token' ? 'your account token' : result.auth_mode === 'token' ? 'VERCEL_TOKEN' : 'VERCEL_CLIENT_ID'}${liveProjectsCount !== null ? ` (${liveProjectsCount} projects accessible)` : ''}`
@@ -566,7 +597,7 @@ export async function executeMcpToolCall(
       }
       const project = typeof args['project'] === 'string' ? args['project'].trim() : 'cortex-app';
       const environment = args['environment'] === 'production' ? 'production' : 'preview';
-      const vercelToken = getUserVercelToken(ctx.firebaseUser?.uid);
+      const vercelToken = resolveVercelToken(ctx);
 
       if (vercelToken) {
         try {

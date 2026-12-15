@@ -23,6 +23,7 @@ import { callMcpTool, isTrustedOAuthOrigin } from '../lib/mcpClient';
 import {
   deleteConnectionRecord,
   deleteUserSecret,
+  getUserSecret,
   saveUserSecret,
   syncConnectionRecord,
 } from '../lib/firestoreSync';
@@ -139,6 +140,7 @@ export function OAuthCenter({
         setStatusMsg('Sign in with Google first to authorize this MCP client.');
         return;
       }
+      const savedVercelToken = user ? await getUserSecret(user.uid, 'vercel') : null;
       const resp = await fetch('/api/oauth/approve', {
         method: 'POST',
         headers: {
@@ -153,6 +155,7 @@ export function OAuthCenter({
           scopes: ['mcp:tools', 'read:user', 'repo', 'vercel:deploy'],
           github_login: github?.verified ? github.account : null,
           vercel_username: vercel?.verified ? vercel.account?.username || 'vercel-connected' : null,
+          vercel_token: savedVercelToken || undefined,
         }),
       });
       const data = (await resp.json()) as { ok?: boolean; redirect_url?: string; error?: string };

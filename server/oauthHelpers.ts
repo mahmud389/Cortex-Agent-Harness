@@ -306,6 +306,8 @@ export interface PkceAccessTokenClaims {
   scopes: string[];
   githubLogin?: string | null;
   vercelUsername?: string | null;
+  githubToken?: string | null;
+  vercelToken?: string | null;
   exp: number;
 }
 
@@ -350,6 +352,8 @@ export function createPkceAuthCode(data: {
   email: string | null;
   githubLogin?: string | null;
   vercelUsername?: string | null;
+  githubToken?: string | null;
+  vercelToken?: string | null;
 }): string {
   const key = getDeterministicPkceKey();
   const iv = crypto.randomBytes(12);
@@ -369,6 +373,8 @@ export function verifyPkceAuthCode(code: string): {
   email: string | null;
   githubLogin?: string | null;
   vercelUsername?: string | null;
+  githubToken?: string | null;
+  vercelToken?: string | null;
   exp: number;
 } | null {
   if (!code || !code.startsWith('ctx_code_')) return null;
@@ -391,6 +397,8 @@ export function verifyPkceAuthCode(code: string): {
       email: string | null;
       githubLogin?: string | null;
       vercelUsername?: string | null;
+      githubToken?: string | null;
+      vercelToken?: string | null;
       exp: number;
     };
     if (!parsed || parsed.exp <= Date.now()) return null;
@@ -683,6 +691,7 @@ export function verifyVercelClientIdConnection(expectedClientId?: string, userKe
   connected: boolean;
   verified: boolean;
   client_id_env_var: 'VERCEL_CLIENT_ID';
+  client_id_required: boolean;
   client_id_present: boolean;
   client_id_format_valid: boolean;
   client_id_matched: boolean;
@@ -736,9 +745,10 @@ export function verifyVercelClientIdConnection(expectedClientId?: string, userKe
     connected: verified,
     verified,
     client_id_env_var: 'VERCEL_CLIENT_ID',
+    client_id_required: !tokenConfigured,
     client_id_present: present,
-    client_id_format_valid: formatValid,
-    client_id_matched: matched,
+    client_id_format_valid: tokenConfigured ? true : formatValid,
+    client_id_matched: tokenConfigured ? true : matched,
     masked_client_id: masked,
     token_configured: tokenConfigured,
     auth_mode: authMode,

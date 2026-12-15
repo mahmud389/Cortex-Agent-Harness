@@ -15,8 +15,10 @@ import {
   getActivityEvents,
   getAppUrl,
   getEnvReadiness,
+  getGithubAccessToken,
   getOAuthSession,
   getRedirectUri,
+  getUserVercelToken,
   isAllowedRequestOrigin,
   listBearerTokens,
   recordActivityEvent,
@@ -236,6 +238,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           ? body['vercel_username'].trim()
           : vc.account?.username || (vc.verified ? 'vercel-connected' : null);
 
+      const githubToken =
+        (cookieSession?.provider === 'github' ? cookieSession.accessToken : null) ||
+        getGithubAccessToken() ||
+        null;
+      const vercelToken =
+        (typeof body['vercel_token'] === 'string' && body['vercel_token'].trim()) ||
+        getUserVercelToken(firebaseUser.uid) ||
+        null;
+
       const code = createPkceAuthCode({
         clientId,
         redirectUri,
@@ -245,6 +256,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         email: firebaseUser.email,
         githubLogin,
         vercelUsername,
+        githubToken,
+        vercelToken,
       });
       const redirect = new URL(redirectUri);
       redirect.searchParams.set('code', code);
@@ -277,6 +290,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         scopes: claims.scopes,
         githubLogin: claims.githubLogin,
         vercelUsername: claims.vercelUsername,
+        githubToken: claims.githubToken,
+        vercelToken: claims.vercelToken,
       });
       sendJson(
         res,

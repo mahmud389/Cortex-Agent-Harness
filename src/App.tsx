@@ -220,7 +220,13 @@ export default function App() {
       if (mcpRes.data?.mcps) setMcps(mcpRes.data.mcps);
       if (toolsRes.result?.tools) setTools(toolsRes.result.tools);
       if (connRes?.github) {
-        setGithub(connRes.github);
+        setGithub((prev) =>
+          connRes.github.verified
+            ? connRes.github
+            : prev?.verified
+              ? prev
+              : connRes.github,
+        );
         if (connRes.github.verified) {
           void syncConnectionToFirestore(
             'github',

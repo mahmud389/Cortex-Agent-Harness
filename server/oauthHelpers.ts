@@ -697,9 +697,18 @@ export function getActivityEvents(): ActivityEvent[] {
   return activityLog;
 }
 
-export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+export function renderOAuthCallbackHtml(
+  success: boolean,
+  errorMessage?: string,
+  meta?: { provider?: string; login?: string; scopes?: string[] },
+): string {
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    ? {
+        type: 'OAUTH_AUTH_SUCCESS',
+        provider: meta?.provider || 'github',
+        login: meta?.login || 'github-user',
+        scopes: meta?.scopes || [],
+      }
     : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Authentication failed' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const statusText = success

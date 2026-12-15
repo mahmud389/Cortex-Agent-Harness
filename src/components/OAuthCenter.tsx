@@ -83,7 +83,17 @@ export function OAuthCenter({
         stopPolling();
         popupRef.current = null;
         setConnectingGh(false);
-        setStatusMsg('GitHub OAuth 2.1 + PKCE verified.');
+        const login = typeof event.data.login === 'string' ? event.data.login : 'github-user';
+        const scopes = Array.isArray(event.data.scopes) ? (event.data.scopes as string[]) : ['read:user', 'repo'];
+        if (user) {
+          void syncConnectionRecord(user.uid, 'github', {
+            authMethod: 'pkce',
+            verified: true,
+            accountLabel: login,
+            scopes,
+          });
+        }
+        setStatusMsg(`GitHub OAuth 2.1 + PKCE verified (@${login}).`);
         onRefresh();
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         stopPolling();
@@ -97,7 +107,7 @@ export function OAuthCenter({
       window.removeEventListener('message', handleMessage);
       stopPolling();
     };
-  }, [onRefresh]);
+  }, [onRefresh, user]);
 
   const handleCopyCallback = () => {
     navigator.clipboard.writeText(callbackUrl);

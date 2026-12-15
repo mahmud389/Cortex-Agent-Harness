@@ -285,12 +285,13 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       // Non-fatal profile lookup failure
     }
 
+    const finalScopes = tokenData.scope ? tokenData.scope.split(/[\s,]+/).filter(Boolean) : pending.scopes;
     const sessionId = crypto.randomBytes(32).toString('hex');
     saveOAuthSession(sessionId, {
       accessToken: tokenData.access_token,
       provider: 'github',
       authMethod: 'pkce',
-      scopes: tokenData.scope ? tokenData.scope.split(/[\s,]+/).filter(Boolean) : pending.scopes,
+      scopes: finalScopes,
       login,
     });
 
@@ -306,7 +307,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       ...BASE_COOKIE_OPTIONS,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
-    res.type('html').send(renderOAuthCallbackHtml(true));
+    res.type('html').send(renderOAuthCallbackHtml(true, undefined, { provider: 'github', login, scopes: finalScopes }));
   } catch (err) {
     console.error('OAuth callback error:', err);
     res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Token exchange failed'));

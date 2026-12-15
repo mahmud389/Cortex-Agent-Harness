@@ -133,12 +133,13 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       // Non-fatal profile lookup failure
     }
 
+    const finalScopes = tokenData.scope ? tokenData.scope.split(/[\s,]+/).filter(Boolean) : pending.scopes;
     const sessionId = crypto.randomBytes(32).toString('hex');
     saveOAuthSession(sessionId, {
       accessToken: tokenData.access_token,
       provider: 'github',
       authMethod: 'pkce',
-      scopes: tokenData.scope ? tokenData.scope.split(/[\s,]+/).filter(Boolean) : pending.scopes,
+      scopes: finalScopes,
       login,
     });
 
@@ -154,7 +155,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       clearStateCookie,
       `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionId)}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=${7 * 24 * 60 * 60}`,
     ]);
-    sendHtml(res, 200, renderOAuthCallbackHtml(true));
+    sendHtml(res, 200, renderOAuthCallbackHtml(true, undefined, { provider: 'github', login, scopes: finalScopes }));
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unexpected token exchange error';
     res.setHeader('Set-Cookie', clearStateCookie);

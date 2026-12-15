@@ -993,7 +993,7 @@ export async function executeMcpToolCall(
           let proj: {
             id?: string;
             name?: string;
-            link?: { type?: string; repo?: string; org?: string };
+            link?: { type?: string; repo?: string; org?: string; repoId?: number | string };
             latestDeployments?: Array<{ id?: string; url?: string; readyState?: string }>;
           } | null = null;
           let projectCreated = false;
@@ -1014,7 +1014,7 @@ export async function executeMcpToolCall(
             const createData = (await createResp.json()) as {
               id?: string;
               name?: string;
-              link?: { type?: string; repo?: string; org?: string };
+              link?: { type?: string; repo?: string; org?: string; repoId?: number | string };
               error?: { message?: string };
             };
             if (!createResp.ok) {
@@ -1068,11 +1068,62 @@ export async function executeMcpToolCall(
             const effectiveRepo =
               githubRepo ||
               (proj?.link?.org && proj?.link?.repo ? `${proj.link.org}/${proj.link.repo}` : '');
+
+            const parseNumericRepoId = (val: unknown): number | null => {
+              if (typeof val === 'number' && Number.isInteger(val) && val > 0) return val;
+              if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+                const n = Number(val.trim());
+                return Number.isSafeInteger(n) && n > 0 ? n : null;
+              }
+              return null;
+            };
+
+            let resolvedRepoId =
+              parseNumericRepoId(args['repo_id']) ??
+              parseNumericRepoId(args['repoId']) ??
+              parseNumericRepoId(proj?.link?.repoId);
+
+            if (!resolvedRepoId && effectiveRepo && /^[^/\s]+\/[^/\s]+$/.test(effectiveRepo)) {
+              const ghToken = resolveGithubToken(ctx);
+              try {
+                const ghHeaders: Record<string, string> = {
+                  Accept: 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'User-Agent': 'Cortex-MCP-Gateway',
+                };
+                if (ghToken) ghHeaders['Authorization'] = `Bearer ${ghToken}`;
+                const ghResp = await fetch(`https://api.github.com/repos/${effectiveRepo}`, {
+                  headers: ghHeaders,
+                });
+                if (ghResp.ok) {
+                  const ghRepoData = (await ghResp.json()) as { id?: number };
+                  resolvedRepoId = parseNumericRepoId(ghRepoData.id);
+                }
+              } catch {
+                // Handled by validation check below
+              }
+            }
+
             if (effectiveRepo && /^[^/\s]+\/[^/\s]+$/.test(effectiveRepo)) {
+              if (!resolvedRepoId) {
+                return finish(
+                  false,
+                  {
+                    live: false,
+                    code: 'GITHUB_REPO_ID_REQUIRED',
+                    project: proj.name || project,
+                    project_id: proj.id,
+                    github_repo: effectiveRepo,
+                    error: `Could not resolve numeric GitHub repoId for "${effectiveRepo}". Pass repo_id or reconnect GitHub OAuth so gitSource.repoId can be verified.`,
+                  },
+                  `Blocked Vercel deploy — missing numeric GitHub repoId for "${effectiveRepo}"`,
+                  'error',
+                );
+              }
               deployBody['gitSource'] = {
                 type: 'github',
+                repoId: resolvedRepoId,
                 ref: branch,
-                repo: effectiveRepo,
               };
             }
             const deployResp = await fetch('https://api.vercel.com/v13/deployments', {

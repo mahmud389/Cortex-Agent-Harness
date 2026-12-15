@@ -423,6 +423,7 @@ export const GATEWAY_TOOL_DEFINITIONS: GatewayToolDefinition[] = [
         project: { type: 'string' },
         environment: { type: 'string', enum: ['preview', 'production'], default: 'preview' },
         github_repo: { type: 'string', description: 'Optional owner/repo to link or deploy from GitHub' },
+        repo_id: { type: 'number', description: 'Optional numeric GitHub repository ID (auto-resolved if omitted)' },
         branch: { type: 'string', default: 'main' },
         framework: { type: 'string', default: 'vite' },
         deploy: { type: 'boolean', default: true },

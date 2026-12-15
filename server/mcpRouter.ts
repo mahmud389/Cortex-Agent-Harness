@@ -530,6 +530,337 @@ export async function executeMcpToolCall(
       );
     }
 
+    case 'create_repository':
+    case 'github.create_repo': {
+      const gh = resolveGithubStatus(ctx);
+      const accessToken = resolveGithubToken(ctx);
+      if (!accessToken) {
+        return finish(
+          false,
+          {
+            live: false,
+            error: 'Live GitHub OAuth access token is required to create a repository.',
+            code: 'GITHUB_LIVE_TOKEN_REQUIRED',
+            details: gh,
+          },
+          'Blocked create_repository — no live GitHub token attached',
+          'warning',
+        );
+      }
+
+      const rawName =
+        typeof args['name'] === 'string' && args['name'].trim()
+          ? args['name'].trim()
+          : typeof args['repo'] === 'string' && args['repo'].trim()
+            ? args['repo'].trim().split('/').pop() || ''
+            : '';
+      if (!rawName) {
+        return finish(
+          false,
+          { live: false, error: 'Repository "name" is required.' },
+          'Invalid create_repository payload — missing name',
+        );
+      }
+
+      const description =
+        typeof args['description'] === 'string' ? args['description'].trim() : undefined;
+      const isPrivate = Boolean(args['private']);
+      const autoInit = args['auto_init'] !== false;
+      const homepage =
+        typeof args['homepage'] === 'string' && args['homepage'].trim()
+          ? args['homepage'].trim()
+          : undefined;
+
+      try {
+        const resp = await fetch('https://api.github.com/user/repos', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'Cortex-MCP-Gateway',
+          },
+          body: JSON.stringify({
+            name: rawName,
+            ...(description ? { description } : {}),
+            ...(homepage ? { homepage } : {}),
+            private: isPrivate,
+            auto_init: autoInit,
+          }),
+        });
+
+        const payload = (await resp.json()) as {
+          id?: number;
+          name?: string;
+          full_name?: string;
+          private?: boolean;
+          html_url?: string;
+          clone_url?: string;
+          default_branch?: string;
+          message?: string;
+          errors?: unknown;
+        };
+
+        if (!resp.ok) {
+          return finish(
+            false,
+            {
+              live: true,
+              status: resp.status,
+              error: payload.message || `GitHub returned HTTP ${resp.status}`,
+              errors: payload.errors ?? null,
+            },
+            `Failed to create GitHub repo "${rawName}" (HTTP ${resp.status})`,
+            'error',
+          );
+        }
+
+        return finish(
+          true,
+          {
+            live: true,
+            created: true,
+            id: payload.id,
+            name: payload.name,
+            full_name: payload.full_name,
+            private: payload.private,
+            html_url: payload.html_url,
+            clone_url: payload.clone_url,
+            default_branch: payload.default_branch || 'main',
+          },
+          `Created live GitHub repository ${payload.full_name}`,
+        );
+      } catch (err) {
+        return finish(
+          false,
+          { live: false, error: err instanceof Error ? err.message : 'GitHub API network error' },
+          `Network error creating GitHub repo "${rawName}"`,
+        );
+      }
+    }
+
+    case 'get_repository_status': {
+      const accessToken = resolveGithubToken(ctx);
+      const repo =
+        typeof args['repo'] === 'string' && args['repo'].trim()
+          ? args['repo'].trim()
+          : typeof args['full_name'] === 'string' && args['full_name'].trim()
+            ? args['full_name'].trim()
+            : '';
+      if (!accessToken) {
+        return finish(
+          false,
+          { live: false, error: 'Live GitHub OAuth token is required.' },
+          'Blocked get_repository_status — no live GitHub token',
+          'warning',
+        );
+      }
+      if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
+        return finish(
+          false,
+          { live: false, error: 'Provide "repo" in "owner/name" format.' },
+          'Invalid get_repository_status payload',
+        );
+      }
+      try {
+        const resp = await fetch(`https://api.github.com/repos/${repo}`, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'Cortex-MCP-Gateway',
+          },
+        });
+        const data = (await resp.json()) as {
+          id?: number;
+          full_name?: string;
+          private?: boolean;
+          html_url?: string;
+          default_branch?: string;
+          pushed_at?: string;
+          updated_at?: string;
+          message?: string;
+        };
+        if (!resp.ok) {
+          return finish(
+            false,
+            { live: true, status: resp.status, error: data.message || `GitHub HTTP ${resp.status}` },
+            `GitHub repo lookup failed for ${repo} (HTTP ${resp.status})`,
+            'warning',
+          );
+        }
+        return finish(
+          true,
+          {
+            live: true,
+            exists: true,
+            id: data.id,
+            full_name: data.full_name,
+            private: data.private,
+            html_url: data.html_url,
+            default_branch: data.default_branch,
+            pushed_at: data.pushed_at,
+            updated_at: data.updated_at,
+          },
+          `Verified GitHub repository ${data.full_name}`,
+        );
+      } catch (err) {
+        return finish(
+          false,
+          { live: false, error: err instanceof Error ? err.message : 'GitHub API error' },
+          `GitHub API error for ${repo}`,
+        );
+      }
+    }
+
+    case 'list_deployments': {
+      const vercelToken = resolveVercelToken(ctx);
+      if (!vercelToken) {
+        return finish(
+          false,
+          { live: false, error: 'Live Vercel token is required to list deployments.' },
+          'Blocked list_deployments — no live Vercel token',
+          'warning',
+        );
+      }
+      const limit = typeof args['limit'] === 'number' ? Math.min(50, Math.max(1, args['limit'])) : 10;
+      const projectId =
+        typeof args['project_id'] === 'string' && args['project_id'].trim()
+          ? args['project_id'].trim()
+          : typeof args['project'] === 'string' && args['project'].trim()
+            ? args['project'].trim()
+            : '';
+      try {
+        const qs = new URLSearchParams({ limit: String(limit) });
+        if (projectId) qs.set('projectId', projectId);
+        const resp = await fetch(`https://api.vercel.com/v6/deployments?${qs.toString()}`, {
+          headers: {
+            Authorization: `Bearer ${vercelToken}`,
+            'User-Agent': 'Cortex-MCP-Gateway',
+          },
+        });
+        const data = (await resp.json()) as {
+          deployments?: Array<{
+            uid?: string;
+            name?: string;
+            url?: string;
+            state?: string;
+            readyState?: string;
+            target?: string | null;
+            created?: number;
+          }>;
+          error?: { message?: string };
+        };
+        if (!resp.ok) {
+          return finish(
+            false,
+            {
+              live: true,
+              status: resp.status,
+              error: data.error?.message || `Vercel returned HTTP ${resp.status}`,
+            },
+            `Vercel list_deployments failed (HTTP ${resp.status})`,
+          );
+        }
+        const deployments = (data.deployments || []).map((d) => ({
+          id: d.uid,
+          name: d.name,
+          url: d.url ? `https://${d.url}` : null,
+          state: d.state || d.readyState || null,
+          target: d.target ?? null,
+          created: d.created ?? null,
+        }));
+        return finish(
+          true,
+          { live: true, count: deployments.length, deployments },
+          `Listed ${deployments.length} live Vercel deployment(s)`,
+        );
+      } catch (err) {
+        return finish(
+          false,
+          { live: false, error: err instanceof Error ? err.message : 'Vercel API error' },
+          'Network error listing Vercel deployments',
+        );
+      }
+    }
+
+    case 'get_deployment_status':
+    case 'get_deployment_details': {
+      const vercelToken = resolveVercelToken(ctx);
+      if (!vercelToken) {
+        return finish(
+          false,
+          { live: false, error: 'Live Vercel token is required.' },
+          'Blocked get_deployment_status — no live Vercel token',
+          'warning',
+        );
+      }
+      const idOrUrl =
+        typeof args['id'] === 'string' && args['id'].trim()
+          ? args['id'].trim()
+          : typeof args['deployment_id'] === 'string' && args['deployment_id'].trim()
+            ? args['deployment_id'].trim()
+            : typeof args['url'] === 'string' && args['url'].trim()
+              ? args['url'].trim().replace(/^https?:\/\//, '')
+              : '';
+      if (!idOrUrl) {
+        return finish(
+          false,
+          { live: false, error: 'Provide "id", "deployment_id", or "url".' },
+          'Invalid get_deployment_status payload',
+        );
+      }
+      try {
+        const resp = await fetch(
+          `https://api.vercel.com/v13/deployments/${encodeURIComponent(idOrUrl)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${vercelToken}`,
+              'User-Agent': 'Cortex-MCP-Gateway',
+            },
+          },
+        );
+        const d = (await resp.json()) as {
+          id?: string;
+          name?: string;
+          url?: string;
+          readyState?: string;
+          target?: string | null;
+          createdAt?: number;
+          errorMessage?: string;
+          error?: { message?: string };
+        };
+        if (!resp.ok) {
+          return finish(
+            false,
+            { live: true, status: resp.status, error: d.error?.message || `Vercel HTTP ${resp.status}` },
+            `Vercel deployment lookup failed (HTTP ${resp.status})`,
+          );
+        }
+        return finish(
+          true,
+          {
+            live: true,
+            id: d.id,
+            name: d.name,
+            url: d.url ? `https://${d.url}` : null,
+            readyState: d.readyState,
+            target: d.target ?? null,
+            createdAt: d.createdAt ?? null,
+            errorMessage: d.errorMessage ?? null,
+          },
+          `Deployment ${d.name || idOrUrl}: ${d.readyState || 'unknown'}`,
+        );
+      } catch (err) {
+        return finish(
+          false,
+          { live: false, error: err instanceof Error ? err.message : 'Vercel API error' },
+          'Network error fetching Vercel deployment status',
+        );
+      }
+    }
+
     case 'vercel.verify_client_id_connection':
     case 'get_deployment_providers': {
       const expected =
@@ -581,7 +912,10 @@ export async function executeMcpToolCall(
     }
 
     case 'vercel.deploy_project':
-    case 'deploy_to_vercel': {
+    case 'deploy_to_vercel':
+    case 'deploy_project':
+    case 'deploy_preview':
+    case 'deploy_production': {
       const vc = resolveVercelStatus(ctx);
       if (!vc.verified) {
         return finish(
@@ -595,36 +929,161 @@ export async function executeMcpToolCall(
           'warning',
         );
       }
-      const project = typeof args['project'] === 'string' ? args['project'].trim() : 'cortex-app';
-      const environment = args['environment'] === 'production' ? 'production' : 'preview';
+      const project =
+        typeof args['project'] === 'string' && args['project'].trim()
+          ? args['project'].trim()
+          : typeof args['name'] === 'string' && args['name'].trim()
+            ? args['name'].trim()
+            : 'cortex-app';
+      const environment =
+        name === 'deploy_production' || args['environment'] === 'production'
+          ? 'production'
+          : 'preview';
+      const githubRepo =
+        typeof args['github_repo'] === 'string' && args['github_repo'].trim()
+          ? args['github_repo'].trim()
+          : typeof args['repo'] === 'string' && args['repo'].trim()
+            ? args['repo'].trim()
+            : '';
+      const framework =
+        typeof args['framework'] === 'string' && args['framework'].trim()
+          ? args['framework'].trim()
+          : 'vite';
+      const branch =
+        typeof args['branch'] === 'string' && args['branch'].trim()
+          ? args['branch'].trim()
+          : 'main';
       const vercelToken = resolveVercelToken(ctx);
 
       if (vercelToken) {
         try {
+          const authHeaders = {
+            Authorization: `Bearer ${vercelToken}`,
+            'Content-Type': 'application/json',
+            'User-Agent': 'Cortex-MCP-Gateway',
+          };
+
+          // 1. Check if the Vercel project already exists
           const lookup = await fetch(
             `https://api.vercel.com/v9/projects/${encodeURIComponent(project)}`,
-            { headers: { Authorization: `Bearer ${vercelToken}` } },
+            { headers: authHeaders },
           );
+          let proj: {
+            id?: string;
+            name?: string;
+            link?: { type?: string; repo?: string; org?: string };
+            latestDeployments?: Array<{ id?: string; url?: string; readyState?: string }>;
+          } | null = null;
+          let projectCreated = false;
+
           if (lookup.ok) {
-            const proj = (await lookup.json()) as { id?: string; name?: string; latestDeployments?: Array<{ url?: string; readyState?: string }> };
+            proj = (await lookup.json()) as typeof proj;
+          } else if (lookup.status === 404 && githubRepo && /^[^/\s]+\/[^/\s]+$/.test(githubRepo)) {
+            // 2. Create Vercel project linked to the real GitHub repository
+            const createResp = await fetch('https://api.vercel.com/v10/projects', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({
+                name: project,
+                framework,
+                gitRepository: { type: 'github', repo: githubRepo },
+              }),
+            });
+            const createData = (await createResp.json()) as {
+              id?: string;
+              name?: string;
+              link?: { type?: string; repo?: string; org?: string };
+              error?: { message?: string };
+            };
+            if (!createResp.ok) {
+              return finish(
+                false,
+                {
+                  live: true,
+                  status: createResp.status,
+                  error: createData.error?.message || `Vercel project creation failed (HTTP ${createResp.status})`,
+                },
+                `Failed to create Vercel project "${project}" (HTTP ${createResp.status})`,
+              );
+            }
+            proj = createData;
+            projectCreated = true;
+          } else if (lookup.status === 404) {
             return finish(
-              true,
+              false,
               {
                 live: true,
-                project: proj.name || project,
-                project_id: proj.id,
-                environment,
-                client_id_verified: true,
-                latest_deployment: proj.latestDeployments?.[0] ?? null,
-                status: 'verified_connected',
+                exists: false,
+                project,
+                error: `Vercel project "${project}" does not exist. Provide "github_repo" ("owner/name") to create and link it automatically.`,
               },
-              `Verified live Vercel project "${proj.name || project}"`,
+              `Vercel project "${project}" not found`,
+              'warning',
             );
           }
+
+          // 3. Optionally trigger a real deployment when github_repo or deploy=true is requested
+          let triggeredDeployment: {
+            id?: string;
+            url?: string | null;
+            readyState?: string;
+          } | null = null;
+          if (proj?.id && (githubRepo || args['deploy'] === true || name === 'deploy_production' || name === 'deploy_preview')) {
+            const deployBody: Record<string, unknown> = {
+              name: proj.name || project,
+              project: proj.id,
+              target: environment === 'production' ? 'production' : undefined,
+            };
+            if (githubRepo && /^[^/\s]+\/[^/\s]+$/.test(githubRepo)) {
+              deployBody['gitSource'] = {
+                type: 'github',
+                ref: branch,
+                repo: githubRepo,
+              };
+            }
+            const deployResp = await fetch('https://api.vercel.com/v13/deployments', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify(deployBody),
+            });
+            if (deployResp.ok) {
+              const dep = (await deployResp.json()) as {
+                id?: string;
+                url?: string;
+                readyState?: string;
+              };
+              triggeredDeployment = {
+                id: dep.id,
+                url: dep.url ? `https://${dep.url}` : null,
+                readyState: dep.readyState,
+              };
+            }
+          }
+
+          return finish(
+            true,
+            {
+              live: true,
+              project: proj?.name || project,
+              project_id: proj?.id ?? null,
+              project_created: projectCreated,
+              github_repo: githubRepo || (proj?.link?.org && proj?.link?.repo ? `${proj.link.org}/${proj.link.repo}` : null),
+              environment,
+              client_id_verified: true,
+              deployment: triggeredDeployment,
+              latest_deployment: proj?.latestDeployments?.[0] ?? null,
+              status: triggeredDeployment ? 'deployment_triggered' : 'verified_connected',
+            },
+            triggeredDeployment
+              ? `Triggered ${environment} deployment for "${proj?.name || project}" → ${triggeredDeployment.url || triggeredDeployment.id}`
+              : projectCreated
+                ? `Created & linked Vercel project "${proj?.name || project}"`
+                : `Verified live Vercel project "${proj?.name || project}"`,
+          );
         } catch (err) {
           return finish(
             false,
-            { error: err instanceof Error ? err.message : 'Vercel API lookup failed' },
+            { error: err instanceof Error ? err.message : 'Vercel API error' },
             `Vercel API error for "${project}"`,
           );
         }

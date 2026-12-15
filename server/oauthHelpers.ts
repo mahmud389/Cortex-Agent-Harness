@@ -270,6 +270,136 @@ export function consumeOAuthState(
   return entry;
 }
 
+export function sealOAuthSessionCookie(entry: Omit<SessionEntry, 'expiresAt'>): string {
+  const key = getDeterministicPkceKey();
+  const iv = crypto.randomBytes(12);
+  const full: SessionEntry = { ...entry, expiresAt: Date.now() + SESSION_TTL_MS };
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(full), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `s2.${base64UrlEncode(iv)}.${base64UrlEncode(tag)}.${base64UrlEncode(encrypted)}`;
+}
+
+export function unsealOAuthSessionCookie(cookieVal: string | undefined): SessionEntry | null {
+  if (!cookieVal || !cookieVal.startsWith('s2.')) return null;
+  const parts = cookieVal.split('.');
+  if (parts.length !== 4) return null;
+  try {
+    const key = getDeterministicPkceKey();
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as SessionEntry;
+    if (!parsed || parsed.expiresAt <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export interface PkceAccessTokenClaims {
+  uid: string | null;
+  email: string | null;
+  scopes: string[];
+  githubLogin?: string | null;
+  vercelUsername?: string | null;
+  exp: number;
+}
+
+export function createPkceAccessToken(claims: Omit<PkceAccessTokenClaims, 'exp'>, ttlMs = SESSION_TTL_MS): string {
+  const key = getDeterministicPkceKey();
+  const iv = crypto.randomBytes(12);
+  const payload: PkceAccessTokenClaims = { ...claims, exp: Date.now() + ttlMs };
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `ctx_pkce_${base64UrlEncode(iv)}.${base64UrlEncode(tag)}.${base64UrlEncode(encrypted)}`;
+}
+
+export function verifyPkceAccessToken(authHeader: string | undefined): PkceAccessTokenClaims | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const raw = authHeader.slice('Bearer '.length).trim();
+  if (!raw.startsWith('ctx_pkce_')) return null;
+  const parts = raw.slice('ctx_pkce_'.length).split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const key = getDeterministicPkceKey();
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const ciphertext = Buffer.from(parts[2], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as PkceAccessTokenClaims;
+    if (!parsed || parsed.exp <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function createPkceAuthCode(data: {
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  scopes: string[];
+  uid: string | null;
+  email: string | null;
+  githubLogin?: string | null;
+  vercelUsername?: string | null;
+}): string {
+  const key = getDeterministicPkceKey();
+  const iv = crypto.randomBytes(12);
+  const payload = { ...data, exp: Date.now() + 5 * 60 * 1000 };
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `ctx_code_${base64UrlEncode(iv)}.${base64UrlEncode(tag)}.${base64UrlEncode(encrypted)}`;
+}
+
+export function verifyPkceAuthCode(code: string): {
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  scopes: string[];
+  uid: string | null;
+  email: string | null;
+  githubLogin?: string | null;
+  vercelUsername?: string | null;
+  exp: number;
+} | null {
+  if (!code || !code.startsWith('ctx_code_')) return null;
+  const parts = code.slice('ctx_code_'.length).split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const key = getDeterministicPkceKey();
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const ciphertext = Buffer.from(parts[2], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as {
+      clientId: string;
+      redirectUri: string;
+      codeChallenge: string;
+      scopes: string[];
+      uid: string | null;
+      email: string | null;
+      githubLogin?: string | null;
+      vercelUsername?: string | null;
+      exp: number;
+    };
+    if (!parsed || parsed.exp <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function saveOAuthSession(
   sessionId: string,
   entry: Omit<SessionEntry, 'expiresAt'>,
@@ -296,12 +426,14 @@ export function saveOAuthSession(
 export function getOAuthSession(sessionId: string | undefined): SessionEntry | null {
   if (!sessionId) return null;
   const entry = oauthSessions.get(sessionId);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    oauthSessions.delete(sessionId);
-    return null;
+  if (entry) {
+    if (entry.expiresAt <= Date.now()) {
+      oauthSessions.delete(sessionId);
+      return null;
+    }
+    return entry;
   }
-  return entry;
+  return unsealOAuthSessionCookie(sessionId);
 }
 
 export function deleteOAuthSession(sessionId: string | undefined): void {

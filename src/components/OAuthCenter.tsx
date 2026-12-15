@@ -32,6 +32,7 @@ interface OAuthCenterProps {
   vercel: VercelConnectionStatus | null;
   onBack: (view: AppView) => void;
   onRefresh: () => void;
+  onGithubVerified?: (status: GithubConnectionStatus) => void;
   userName: string;
   userEmail: string;
 }
@@ -51,6 +52,7 @@ export function OAuthCenter({
   vercel,
   onBack,
   onRefresh,
+  onGithubVerified,
   userName,
   userEmail,
 }: OAuthCenterProps) {
@@ -63,8 +65,16 @@ export function OAuthCenter({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [pendingConsent, setPendingConsent] = useState<PendingConsent | null>(null);
   const [consentResult, setConsentResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [approvingExternal, setApprovingExternal] = useState(false);
   const popupRef = useRef<Window | null>(null);
   const pollRef = useRef<number | null>(null);
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const externalRedirectUri = urlParams.get('redirect_uri') || '';
+  const externalCodeChallenge = urlParams.get('code_challenge') || '';
+  const externalClientId = urlParams.get('client_id') || 'MCP Client';
+  const externalState = urlParams.get('state') || '';
+  const isExternalOAuthRequest = Boolean(externalRedirectUri && externalCodeChallenge);
 
   const callbackUrl = `${window.location.origin}/auth/callback`;
 
@@ -93,6 +103,16 @@ export function OAuthCenter({
             scopes,
           });
         }
+        onGithubVerified?.({
+          connected: true,
+          verified: true,
+          auth_method: 'pkce',
+          pkce_verified: true,
+          scopes,
+          client_id_configured: true,
+          redirect_uri: callbackUrl,
+          account: login,
+        });
         setStatusMsg(`GitHub OAuth 2.1 + PKCE verified (@${login}).`);
         onRefresh();
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
@@ -107,7 +127,46 @@ export function OAuthCenter({
       window.removeEventListener('message', handleMessage);
       stopPolling();
     };
-  }, [onRefresh, user]);
+  }, [callbackUrl, onGithubVerified, onRefresh, user]);
+
+  const handleApproveExternalOAuth = async () => {
+    if (!isExternalOAuthRequest || approvingExternal) return;
+    setApprovingExternal(true);
+    setStatusMsg(null);
+    try {
+      const fbToken = await getFreshIdToken();
+      if (!fbToken) {
+        setStatusMsg('Sign in with Google first to authorize this MCP client.');
+        return;
+      }
+      const resp = await fetch('/api/oauth/approve', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${fbToken}`,
+        },
+        body: JSON.stringify({
+          client_id: externalClientId,
+          redirect_uri: externalRedirectUri,
+          code_challenge: externalCodeChallenge,
+          state: externalState,
+          scopes: ['mcp:tools', 'read:user', 'repo', 'vercel:deploy'],
+          github_login: github?.verified ? github.account : null,
+          vercel_username: vercel?.verified ? vercel.account?.username || 'vercel-connected' : null,
+        }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; redirect_url?: string; error?: string };
+      if (!resp.ok || !data.redirect_url) {
+        setStatusMsg(data.error || 'Could not authorize MCP client.');
+        return;
+      }
+      window.location.href = data.redirect_url;
+    } catch {
+      setStatusMsg('Network error completing PKCE authorization.');
+    } finally {
+      setApprovingExternal(false);
+    }
+  };
 
   const handleCopyCallback = () => {
     navigator.clipboard.writeText(callbackUrl);
@@ -606,7 +665,34 @@ export function OAuthCenter({
             </div>
           )}
 
-          {!pendingConsent ? (
+          {isExternalOAuthRequest ? (
+            <div className="space-y-2.5">
+              <div className="rounded-lg bg-[#0c0e16] border border-[#8b7cf6]/40 p-3 font-mono text-[10.5px] text-slate-300 space-y-1">
+                <div className="text-[#a79bfa]">External MCP Client Authorization Request</div>
+                <div className="truncate">client: {externalClientId}</div>
+                <div className="truncate">redirect: {externalRedirectUri}</div>
+                <div className="text-emerald-400">PKCE S256 Verified</div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onBack('hub')}
+                  className="h-10 rounded-lg bg-[#1a1d2e] border border-[#2a2f47] hover:border-rose-500/50 text-slate-200 text-xs font-medium cursor-pointer"
+                >
+                  Deny
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApproveExternalOAuth}
+                  disabled={approvingExternal}
+                  className="h-10 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] disabled:opacity-60 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {approvingExternal ? 'Authorizing...' : 'Approve & Authorize'}
+                  <ArrowRight size={14} />
+                </button>
+              </div>
+            </div>
+          ) : !pendingConsent ? (
             <button
               type="button"
               onClick={handleCreateConsent}

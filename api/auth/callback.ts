@@ -8,6 +8,7 @@ import {
   recordActivityEvent,
   renderOAuthCallbackHtml,
   saveOAuthSession,
+  sealOAuthSessionCookie,
 } from '../../server/oauthHelpers.ts';
 
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -135,13 +136,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
     const finalScopes = tokenData.scope ? tokenData.scope.split(/[\s,]+/).filter(Boolean) : pending.scopes;
     const sessionId = crypto.randomBytes(32).toString('hex');
-    saveOAuthSession(sessionId, {
+    const sessionPayload = {
       accessToken: tokenData.access_token,
-      provider: 'github',
-      authMethod: 'pkce',
+      provider: 'github' as const,
+      authMethod: 'pkce' as const,
       scopes: finalScopes,
       login,
-    });
+    };
+    saveOAuthSession(sessionId, sessionPayload);
+    const sealedCookie = sealOAuthSessionCookie(sessionPayload);
 
     recordActivityEvent({
       source: 'github-oauth',
@@ -153,7 +156,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
     res.setHeader('Set-Cookie', [
       clearStateCookie,
-      `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionId)}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=${7 * 24 * 60 * 60}`,
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(sealedCookie)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${7 * 24 * 60 * 60}`,
     ]);
     sendHtml(res, 200, renderOAuthCallbackHtml(true, undefined, { provider: 'github', login, scopes: finalScopes }));
   } catch (err) {

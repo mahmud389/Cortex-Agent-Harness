@@ -335,6 +335,7 @@ export default function App() {
         vercel={vercel}
         onBack={(v) => setActiveView(v)}
         onRefresh={refreshServerState}
+        onGithubVerified={setGithub}
         userName={userName}
         userEmail={userEmail}
       />

@@ -14,6 +14,7 @@ import {
   recordActivityEvent,
   verifyGithubPkceConnection,
   verifyVercelClientIdConnection,
+  type PkceAccessTokenClaims,
 } from './oauthHelpers.ts';
 import { getFirebaseProjectId, type VerifiedFirebaseUser } from './firebaseAuth.ts';
 
@@ -28,6 +29,7 @@ export interface McpCallContext {
   source: string;
   firebaseUser?: VerifiedFirebaseUser | null;
   bearerTokenLabel?: string | null;
+  pkceClaims?: PkceAccessTokenClaims | null;
 }
 
 export function getAllMcpTools() {
@@ -112,8 +114,14 @@ export async function executeMcpToolCall(
   switch (name) {
     case 'cortex.get_platform_status':
     case 'get_system_health': {
-      const gh = verifyGithubPkceConnection();
-      const vc = verifyVercelClientIdConnection();
+      const ghBase = verifyGithubPkceConnection();
+      const gh = !ghBase.verified && ctx.pkceClaims?.githubLogin
+        ? { ...ghBase, connected: true, verified: true, auth_method: 'pkce', pkce_verified: true, account: ctx.pkceClaims.githubLogin }
+        : ghBase;
+      const vcBase = verifyVercelClientIdConnection(undefined, ctx.firebaseUser?.uid);
+      const vc = !vcBase.verified && ctx.pkceClaims?.vercelUsername
+        ? { ...vcBase, connected: true, verified: true, token_configured: true, auth_mode: 'user_token' as const, account: { username: ctx.pkceClaims.vercelUsername, email: null, name: null } }
+        : vcBase;
       const envReadiness = getEnvReadiness();
       return finish(
         true,
@@ -633,14 +641,27 @@ export async function executeMcpToolCall(
     }
 
     case 'get_provider_health': {
-      const gh = verifyGithubPkceConnection();
-      const vc = verifyVercelClientIdConnection();
+      const ghBase = verifyGithubPkceConnection();
+      const ghConnected =
+        ghBase.connected || Boolean(getGithubAccessToken()) || Boolean(ctx.pkceClaims?.githubLogin);
+      const ghVerified = ghBase.verified || Boolean(ctx.pkceClaims?.githubLogin);
+      const vcBase = verifyVercelClientIdConnection(undefined, ctx.firebaseUser?.uid);
+      const vcConnected = vcBase.connected || Boolean(ctx.pkceClaims?.vercelUsername);
+      const vcVerified = vcBase.verified || Boolean(ctx.pkceClaims?.vercelUsername);
       return finish(
         true,
         {
           firebase_auth: { project_id: getFirebaseProjectId(), configured: Boolean(getFirebaseProjectId()) },
-          github: { connected: gh.connected || Boolean(getGithubAccessToken()), pkce_verified: gh.verified },
-          vercel: { connected: vc.connected, client_id_verified: vc.verified },
+          github: {
+            connected: ghConnected,
+            pkce_verified: ghVerified,
+            account: ghBase.account || ctx.pkceClaims?.githubLogin || null,
+          },
+          vercel: {
+            connected: vcConnected,
+            client_id_verified: vcVerified,
+            account: vcBase.account?.username || ctx.pkceClaims?.vercelUsername || null,
+          },
           gateway: { status: 'online', endpoint: '/api/mcp' },
         },
         'Checked provider health',

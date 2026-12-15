@@ -11,6 +11,7 @@ import {
   createBearerToken,
   createOAuthState,
   deleteOAuthSession,
+  deleteUserVercelToken,
   disconnectProviderSession,
   getActivityEvents,
   getAppUrl,
@@ -23,6 +24,7 @@ import {
   renderOAuthCallbackHtml,
   revokeBearerToken,
   saveOAuthSession,
+  saveUserVercelToken,
   verifyGithubPkceConnection,
   verifyVercelClientIdConnection,
 } from './server/oauthHelpers.ts';
@@ -89,16 +91,88 @@ app.get('/api/env/readiness', (_req, res) => {
 });
 
 // Connection status & verification
-app.get('/api/connections', (_req, res) => {
+app.get('/api/connections', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   res.json({
     primary_mcps: PRIMARY_MCPS,
     external_mcp_count: EXTERNAL_MCPS.length,
     github: verifyGithubPkceConnection(),
-    vercel: verifyVercelClientIdConnection(),
+    vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
   });
 });
 
-app.post('/api/connections/disconnect', (req, res) => {
+// Per-user Vercel token management (validated live against Vercel API)
+app.post('/api/connections/vercel/token', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!firebaseUser) {
+    res.status(401).json({ error: 'Sign in with Google first to save your Vercel token.' });
+    return;
+  }
+
+  const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  if (!rawToken || rawToken.length < 10) {
+    res.status(400).json({ error: 'Enter a valid Vercel personal access token.' });
+    return;
+  }
+
+  try {
+    const userResp = await fetch('https://api.vercel.com/v2/user', {
+      headers: { Authorization: `Bearer ${rawToken}` },
+    });
+    if (!userResp.ok) {
+      res.status(400).json({ error: 'Vercel rejected this token. Check that it is valid and active.' });
+      return;
+    }
+    const payload = (await userResp.json()) as {
+      user?: { username?: string; email?: string; name?: string };
+    };
+    const profile = {
+      username: payload.user?.username ?? null,
+      email: payload.user?.email ?? null,
+      name: payload.user?.name ?? null,
+    };
+
+    saveUserVercelToken(firebaseUser.uid, rawToken, profile);
+    recordActivityEvent({
+      source: 'oauth-center',
+      tool: 'vercel.set_user_token',
+      status: 'ok',
+      summary: `Vercel token verified for ${profile.username ? `@${profile.username}` : firebaseUser.email || firebaseUser.uid.slice(0, 8)}`,
+      durationMs: 120,
+    });
+
+    res.json({
+      ok: true,
+      vercel: verifyVercelClientIdConnection(undefined, firebaseUser.uid),
+      account: profile,
+    });
+  } catch {
+    res.status(502).json({ error: 'Could not reach Vercel API to verify token.' });
+  }
+});
+
+app.delete('/api/connections/vercel/token', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!firebaseUser) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  deleteUserVercelToken(firebaseUser.uid);
+  recordActivityEvent({
+    source: 'oauth-center',
+    tool: 'vercel.remove_user_token',
+    status: 'warning',
+    summary: `Removed Vercel token for ${firebaseUser.email || firebaseUser.uid.slice(0, 8)}`,
+    durationMs: 1,
+  });
+  res.json({
+    ok: true,
+    vercel: verifyVercelClientIdConnection(undefined, firebaseUser.uid),
+  });
+});
+
+app.post('/api/connections/disconnect', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const provider = typeof req.body?.provider === 'string' ? req.body.provider : '';
   if (provider === 'github') {
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
@@ -106,7 +180,7 @@ app.post('/api/connections/disconnect', (req, res) => {
     res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   }
   if (provider) {
-    disconnectProviderSession(provider);
+    disconnectProviderSession(provider, firebaseUser?.uid);
     recordActivityEvent({
       source: 'oauth-center',
       tool: 'disconnect_provider',
@@ -118,7 +192,7 @@ app.post('/api/connections/disconnect', (req, res) => {
   res.json({
     ok: true,
     github: verifyGithubPkceConnection(),
-    vercel: verifyVercelClientIdConnection(),
+    vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
   });
 });
 

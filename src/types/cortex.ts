@@ -57,6 +57,8 @@ export interface VercelConnectionStatus {
   client_id_matched: boolean;
   masked_client_id: string | null;
   token_configured: boolean;
+  auth_mode?: 'user_token' | 'token' | 'client_id' | 'none';
+  account?: { username: string | null; email: string | null; name: string | null } | null;
   reason?: string;
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { doc, setDoc } from 'firebase/firestore';
+import { Menu } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { McpHubView } from './components/McpHubView';
@@ -10,9 +10,16 @@ import { FilesView } from './components/FilesView';
 import { HistoryView } from './components/HistoryView';
 import { OAuthCenter } from './components/OAuthCenter';
 import { LandingPage } from './components/LandingPage';
+import { CortexLogo } from './components/CortexLogo';
 import { useFirebaseAuth } from './context/FirebaseContext';
-import { db, handleFirestoreError, OperationType } from './lib/firebase';
 import { callMcpRpc, callMcpTool } from './lib/mcpClient';
+import {
+  getUserSecret,
+  subscribeUserActivity,
+  subscribeUserConnections,
+  subscribeUserTokens,
+  syncConnectionRecord,
+} from './lib/firestoreSync';
 import type {
   ActivityEvent,
   AppView,
@@ -56,12 +63,13 @@ function loadLocal<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
-  const { user, signOutUser } = useFirebaseAuth();
+  const { user, authReady, signingIn, authError, signInWithGoogle, signOutUser, getFreshIdToken } = useFirebaseAuth();
   const [activeView, setActiveView] = useState<AppView>(() =>
     window.location.pathname === '/oauth/authorize' ? 'oauth' : 'hub',
   );
   const [isDark, setIsDark] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Server-backed MCP & auth state
@@ -86,7 +94,7 @@ export default function App() {
   );
 
   const userName = user?.displayName || 'Cortex User';
-  const userEmail = user?.email || 'Sign in with Google';
+  const userEmail = user?.email || '';
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -107,40 +115,103 @@ export default function App() {
   const syncConnectionToFirestore = useCallback(
     async (
       provider: string,
-      authMethod: 'pkce' | 'client_id' | 'firebase',
+      authMethod: 'pkce' | 'client_id' | 'firebase' | 'token',
       verified: boolean,
       accountLabel?: string,
       scopes?: string[],
+      maskedHint?: string,
     ) => {
       if (!user) return;
-      const path = `users/${user.uid}/connections/${provider}`;
-      try {
-        await setDoc(
-          doc(db, 'users', user.uid, 'connections', provider),
-          {
-            ownerId: user.uid,
-            provider,
-            authMethod,
-            verified,
-            ...(accountLabel ? { accountLabel: accountLabel.slice(0, 120) } : {}),
-            ...(scopes ? { scopes: scopes.slice(0, 20) } : {}),
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true },
-        );
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, path);
-      }
+      await syncConnectionRecord(user.uid, provider, {
+        authMethod,
+        verified,
+        accountLabel,
+        maskedHint,
+        scopes,
+      });
     },
     [user],
   );
 
+  // Real-time Firebase Firestore subscriptions so connections, tokens, and AI agent activity stay live-synced
+  useEffect(() => {
+    if (!user) return;
+    const unsubConns = subscribeUserConnections(user.uid, (map) => {
+      const gh = map['github'];
+      if (gh) {
+        setGithub((prev) =>
+          prev?.verified
+            ? prev
+            : {
+                connected: gh.verified,
+                verified: gh.verified,
+                auth_method: gh.authMethod,
+                pkce_verified: gh.authMethod === 'pkce' && gh.verified,
+                scopes: gh.scopes || [],
+                client_id_configured: prev?.client_id_configured ?? true,
+                redirect_uri: prev?.redirect_uri ?? `${window.location.origin}/auth/callback`,
+                account: gh.accountLabel,
+              },
+        );
+      }
+      const vc = map['vercel'];
+      if (vc) {
+        setVercel((prev) =>
+          prev?.verified
+            ? prev
+            : {
+                connected: vc.verified,
+                verified: vc.verified,
+                client_id_env_var: 'VERCEL_CLIENT_ID',
+                client_id_present: prev?.client_id_present ?? false,
+                client_id_format_valid: prev?.client_id_format_valid ?? false,
+                client_id_matched: prev?.client_id_matched ?? true,
+                masked_client_id: vc.maskedHint || vc.accountLabel || null,
+                token_configured: vc.verified,
+                auth_mode: vc.authMethod === 'token' ? 'user_token' : 'token',
+                account: vc.accountLabel
+                  ? { username: vc.accountLabel, email: null, name: null }
+                  : null,
+              },
+        );
+      }
+    });
+
+    const unsubTokens = subscribeUserTokens(user.uid, (syncedTokens) => {
+      if (syncedTokens.length > 0) {
+        setTokens((prev) => {
+          const seen = new Set(syncedTokens.map((t) => t.id));
+          return [...syncedTokens, ...prev.filter((t) => !seen.has(t.id))];
+        });
+      }
+    });
+
+    const unsubActivity = subscribeUserActivity(user.uid, (syncedEvents) => {
+      if (syncedEvents.length > 0) {
+        setEvents((prev) => {
+          const seen = new Set(syncedEvents.map((e) => e.id));
+          return [...syncedEvents, ...prev.filter((e) => !seen.has(e.id))].slice(0, 100);
+        });
+      }
+    });
+
+    return () => {
+      unsubConns();
+      unsubTokens();
+      unsubActivity();
+    };
+  }, [user]);
+
   const refreshServerState = useCallback(async () => {
     try {
+      const fbToken = await getFreshIdToken();
+      const authHeaders: Record<string, string> = fbToken
+        ? { Authorization: `Bearer ${fbToken}` }
+        : {};
       const [mcpRes, toolsRes, connRes, envRes, tokRes, histRes] = await Promise.all([
         callMcpTool<{ mcps: McpServerItem[] }>('cortex.list_external_mcps', {}),
         callMcpRpc<{ tools: McpToolItem[] }>('tools/list'),
-        fetch('/api/connections', { credentials: 'include' }).then((r) => r.json()),
+        fetch('/api/connections', { credentials: 'include', headers: authHeaders }).then((r) => r.json()),
         fetch('/api/env/readiness').then((r) => r.json()),
         fetch('/api/tokens').then((r) => r.json()),
         fetch('/api/history').then((r) => r.json()),
@@ -165,10 +236,29 @@ export default function App() {
         if (connRes.vercel.verified) {
           void syncConnectionToFirestore(
             'vercel',
-            'client_id',
+            connRes.vercel.auth_mode === 'user_token' ? 'token' : 'client_id',
             true,
-            connRes.vercel.masked_client_id || 'VERCEL_CLIENT_ID',
+            connRes.vercel.account?.username || connRes.vercel.masked_client_id || 'VERCEL_TOKEN',
+            undefined,
+            connRes.vercel.masked_client_id || undefined,
           );
+        } else if (user && fbToken) {
+          // Auto-hydrate persisted Vercel token from owner-only Firestore secrets across cold starts
+          const savedToken = await getUserSecret(user.uid, 'vercel');
+          if (savedToken) {
+            const hydrateResp = await fetch('/api/connections/vercel/token', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${fbToken}`,
+              },
+              body: JSON.stringify({ token: savedToken }),
+            });
+            if (hydrateResp.ok) {
+              const hydrated = (await hydrateResp.json()) as { vercel?: VercelConnectionStatus };
+              if (hydrated.vercel) setVercel(hydrated.vercel);
+            }
+          }
         }
       }
       if (envRes?.variables) setEnvVars(envRes.variables);
@@ -177,7 +267,7 @@ export default function App() {
     } catch (err) {
       console.error('Failed to sync Cortex control plane:', err);
     }
-  }, [syncConnectionToFirestore]);
+  }, [getFreshIdToken, syncConnectionToFirestore, user]);
 
   useEffect(() => {
     refreshServerState();
@@ -198,11 +288,34 @@ export default function App() {
     setFiles((prev) => prev.filter((f) => f.path !== path));
   };
 
-  if (activeView === 'landing') {
+  const handleGoogleSignIn = async (targetView: AppView = 'hub') => {
+    const signedInUser = await signInWithGoogle();
+    if (signedInUser) {
+      setActiveView(targetView);
+      void refreshServerState();
+    }
+  };
+
+  // Prevent flash of landing or workspace before Firebase auth resolves
+  if (!authReady) {
+    return (
+      <div className="min-h-screen w-screen bg-[#0b0c12] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-10 h-10 rounded-full cortex-orb" />
+          <p className="text-xs font-mono text-slate-400">Initializing Cortex Auth...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Unsigned users ONLY see the public Landing Page
+  if (!user || activeView === 'landing') {
     return (
       <LandingPage
         mcps={mcps}
-        onEnterWorkspace={(v = 'hub') => setActiveView(v)}
+        onSignInWithGoogle={handleGoogleSignIn}
+        signingIn={signingIn}
+        authError={authError}
         isDark={isDark}
         onToggleTheme={() => setIsDark((d) => !d)}
       />
@@ -239,11 +352,36 @@ export default function App() {
         onToggleTheme={() => setIsDark((d) => !d)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         userName={userName}
         userEmail={userEmail}
       />
+
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+        {/* Mobile Header Bar with Minimizable Menu Toggle */}
+        <div className="md:hidden h-12 px-4 border-b border-slate-200 dark:border-[#1e2235] bg-[#f1f5f9] dark:bg-[#0e1018] flex items-center justify-between shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className="p-1.5 -ml-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#191d2e] cursor-pointer"
+            aria-label="Open navigation menu"
+          >
+            <Menu size={18} />
+          </button>
+          <CortexLogo size="sm" />
+          <button
+            type="button"
+            onClick={() => setActiveView('oauth')}
+            className="text-[11px] font-mono text-[#a79bfa] cursor-pointer"
+          >
+            OAuth
+          </button>
+        </div>
+
+        <div className="flex-1 flex min-h-0 overflow-hidden">
 
       {activeView === 'chat' && (
         <ChatView
@@ -331,6 +469,8 @@ export default function App() {
           onRefresh={refreshServerState}
         />
       )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -20,6 +20,12 @@ import type {
   VercelConnectionStatus,
 } from '../types/cortex';
 import { callMcpTool, isTrustedOAuthOrigin } from '../lib/mcpClient';
+import {
+  deleteConnectionRecord,
+  deleteUserSecret,
+  saveUserSecret,
+  syncConnectionRecord,
+} from '../lib/firestoreSync';
 
 interface OAuthCenterProps {
   github: GithubConnectionStatus | null;
@@ -48,9 +54,12 @@ export function OAuthCenter({
   userName,
   userEmail,
 }: OAuthCenterProps) {
-  const { user, signingIn, authError, signInWithGoogle, signOutUser } = useFirebaseAuth();
+  const { user, signingIn, authError, signInWithGoogle, signOutUser, getFreshIdToken } = useFirebaseAuth();
   const [copied, setCopied] = useState(false);
   const [connectingGh, setConnectingGh] = useState(false);
+  const [showVercelForm, setShowVercelForm] = useState(false);
+  const [vercelTokenInput, setVercelTokenInput] = useState('');
+  const [savingVercel, setSavingVercel] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [pendingConsent, setPendingConsent] = useState<PendingConsent | null>(null);
   const [consentResult, setConsentResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -131,11 +140,18 @@ export function OAuthCenter({
   };
 
   const handleDisconnect = async (provider: string) => {
+    const fbToken = await getFreshIdToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
     await fetch('/api/connections/disconnect', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ provider }),
     });
+    if (user) {
+      void deleteConnectionRecord(user.uid, provider);
+      if (provider === 'vercel') void deleteUserSecret(user.uid, 'vercel');
+    }
     setConsentResult(null);
     setStatusMsg(`Disconnected ${provider}.`);
     onRefresh();
@@ -179,11 +195,83 @@ export function OAuthCenter({
         approved,
       },
     );
+    if (user && approved && res.data?.ok) {
+      void syncConnectionRecord(user.uid, pendingConsent.provider, {
+        authMethod: 'pkce',
+        verified: true,
+        accountLabel: user.email || 'pkce-verified',
+        scopes: pendingConsent.scopes,
+      });
+    }
     setConsentResult({
       ok: Boolean(res.data?.ok),
       text: res.data?.message || (approved ? 'Consent approved.' : 'Consent denied.'),
     });
     setPendingConsent(null);
+    onRefresh();
+  };
+
+  const handleSaveVercelToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = vercelTokenInput.trim();
+    if (!clean) return;
+    setSavingVercel(true);
+    setStatusMsg(null);
+    try {
+      const fbToken = await getFreshIdToken();
+      if (!fbToken) {
+        setStatusMsg('Sign in with Google first to save your Vercel token.');
+        return;
+      }
+      const resp = await fetch('/api/connections/vercel/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${fbToken}`,
+        },
+        body: JSON.stringify({ token: clean }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        account?: { username?: string | null; email?: string | null };
+      };
+      if (!resp.ok || !data.ok) {
+        setStatusMsg(data.error || 'Could not verify Vercel token.');
+        return;
+      }
+      if (user) {
+        void saveUserSecret(user.uid, 'vercel', clean);
+        void syncConnectionRecord(user.uid, 'vercel', {
+          authMethod: 'token',
+          verified: true,
+          accountLabel: data.account?.username || data.account?.email || 'vercel-user',
+        });
+      }
+      setVercelTokenInput('');
+      setShowVercelForm(false);
+      const acct = data.account?.username ? `@${data.account.username}` : data.account?.email || 'your account';
+      setStatusMsg(`Vercel token verified and permanently linked to ${acct}.`);
+      onRefresh();
+    } catch {
+      setStatusMsg('Network error while verifying Vercel token.');
+    } finally {
+      setSavingVercel(false);
+    }
+  };
+
+  const handleRemoveVercelToken = async () => {
+    const fbToken = await getFreshIdToken();
+    if (!fbToken) return;
+    await fetch('/api/connections/vercel/token', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${fbToken}` },
+    });
+    if (user) {
+      void deleteUserSecret(user.uid, 'vercel');
+      void deleteConnectionRecord(user.uid, 'vercel');
+    }
+    setStatusMsg('Disconnected personal Vercel token.');
     onRefresh();
   };
 
@@ -194,8 +282,8 @@ export function OAuthCenter({
     );
     setStatusMsg(
       res.data.verified
-        ? `Vercel Client ID verified (${res.data.masked_client_id}).`
-        : res.data.reason || 'VERCEL_CLIENT_ID is not configured on the server.',
+        ? `Vercel connected automatically (${res.data.masked_client_id}).`
+        : res.data.reason || 'Add your Vercel Token below to connect.',
     );
     onRefresh();
   };
@@ -241,7 +329,9 @@ export function OAuthCenter({
                 {user && <span className="text-[10px] font-mono text-emerald-400">Verified</span>}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                {user ? user.email || userEmail : 'Sign in with Google to attach your ID token to /api/mcp'}
+                {user
+                  ? `${user.email || userEmail} · UID: ${user.uid.slice(0, 10)}…`
+                  : 'Sign in with Google to attach your ID token to /api/mcp'}
               </div>
             </div>
           </div>
@@ -344,7 +434,7 @@ export function OAuthCenter({
           </div>
         </div>
 
-        {/* Vercel Client ID Card */}
+        {/* Vercel Token Card */}
         <div className="rounded-xl bg-[#141725] border border-[#24283e] p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -352,7 +442,9 @@ export function OAuthCenter({
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-white flex items-center gap-2">
                   Vercel Deployment
-                  <span className="text-[10px] font-mono text-[#a79bfa]">VERCEL_CLIENT_ID</span>
+                  <span className="text-[10px] font-mono text-[#a79bfa]">
+                    {vercel?.auth_mode === 'user_token' ? 'Personal Token' : 'VERCEL_TOKEN'}
+                  </span>
                 </div>
                 <div
                   className={`text-[11px] flex items-center gap-1 ${
@@ -361,19 +453,72 @@ export function OAuthCenter({
                 >
                   {vercel?.verified && <CheckCircle2 size={11} />}
                   {vercel?.verified
-                    ? `Verified (${vercel.masked_client_id})`
-                    : 'Set VERCEL_CLIENT_ID on server'}
+                    ? vercel.account?.username
+                      ? `@${vercel.account.username}${vercel.account.email ? ` · ${vercel.account.email}` : ''}`
+                      : `Connected (${vercel.masked_client_id})`
+                    : 'Enter your Vercel token to connect'}
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleVerifyVercel}
-              className="px-2.5 py-1.5 rounded-lg bg-[#1e2236] border border-[#2c314d] text-[11px] text-slate-200 hover:border-[#8b7cf6] cursor-pointer shrink-0"
-            >
-              Verify Client ID
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowVercelForm((v) => !v)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#1e2236] border border-[#2c314d] text-[11px] text-slate-200 hover:border-[#8b7cf6] cursor-pointer"
+              >
+                {vercel?.verified ? 'Switch Token' : 'Set Token'}
+              </button>
+              {vercel?.auth_mode === 'user_token' ? (
+                <button
+                  type="button"
+                  onClick={handleRemoveVercelToken}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-400 cursor-pointer"
+                >
+                  Disconnect
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleVerifyVercel}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#1e2236] border border-[#2c314d] text-[11px] text-slate-300 hover:border-[#8b7cf6] cursor-pointer"
+                >
+                  Verify
+                </button>
+              )}
+            </div>
           </div>
+
+          {showVercelForm && (
+            <form onSubmit={handleSaveVercelToken} className="pt-2 border-t border-[#22263b] flex flex-col sm:flex-row gap-2">
+              <input
+                type="password"
+                value={vercelTokenInput}
+                onChange={(e) => setVercelTokenInput(e.target.value)}
+                placeholder="Paste your Vercel personal access token..."
+                autoComplete="off"
+                className="flex-1 px-3 py-2 rounded-lg bg-[#0c0e16] border border-[#282d46] text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#8b7cf6]"
+              />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="submit"
+                  disabled={savingVercel || !vercelTokenInput.trim()}
+                  className="px-3 py-2 rounded-lg bg-[#7c6cf6] hover:bg-[#6d5ce7] disabled:opacity-50 text-xs font-medium text-white cursor-pointer"
+                >
+                  {savingVercel ? 'Verifying...' : 'Save & Verify'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowVercelForm(false);
+                    setVercelTokenInput('');
+                  }}
+                  className="px-2.5 py-2 rounded-lg bg-[#1a1e30] border border-[#2c314d] text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
         </div>
 
         {/* Explicit PKCE Consent Section */}

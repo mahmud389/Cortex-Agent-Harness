@@ -4,6 +4,8 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/auth/callback", "destination": "/api/auth/callback" },
+    { "source": "/auth/callback/", "destination": "/api/auth/callback" },
     { "source": "/((?!api/|auth/|assets/).*)", "destination": "/index.html" }
   ],
   "headers": [

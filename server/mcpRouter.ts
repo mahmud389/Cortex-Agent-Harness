@@ -10,6 +10,7 @@ import {
   getAppUrl,
   getEnvReadiness,
   getGithubAccessToken,
+  getUserVercelToken,
   recordActivityEvent,
   verifyGithubPkceConnection,
   verifyVercelClientIdConnection,
@@ -197,9 +198,12 @@ export async function executeMcpToolCall(
           code_challenge_method: request.codeChallengeMethod,
           signature: request.signature,
           requires_explicit_user_consent: true,
+          firebase_auth_verified: Boolean(ctx.firebaseUser),
+          firebase_uid: ctx.firebaseUser?.uid ?? null,
+          firebase_email: ctx.firebaseUser?.email ?? null,
           expires_at: new Date(request.expiresAt).toISOString(),
         },
-        `Created PKCE S256 consent request for "${request.provider}"`,
+        `Created PKCE S256 consent request for "${request.provider}"${ctx.firebaseUser?.email ? ` (${ctx.firebaseUser.email})` : ''}`,
       );
     }
 
@@ -223,7 +227,15 @@ export async function executeMcpToolCall(
           ok: result.ok,
           status: result.status,
           message: result.message,
-          session: result.session || null,
+          firebase_uid: ctx.firebaseUser?.uid ?? null,
+          firebase_email: ctx.firebaseUser?.email ?? null,
+          session: result.session
+            ? {
+                ...result.session,
+                firebase_uid: ctx.firebaseUser?.uid ?? null,
+                accountLabel: ctx.firebaseUser?.email || result.session.accountLabel,
+              }
+            : null,
         },
         result.message,
         result.ok ? 'ok' : 'warning',
@@ -456,14 +468,15 @@ export async function executeMcpToolCall(
     case 'get_deployment_providers': {
       const expected =
         typeof args['expected_client_id'] === 'string' ? args['expected_client_id'] : undefined;
-      const result = verifyVercelClientIdConnection(expected);
+      const result = verifyVercelClientIdConnection(expected, ctx.firebaseUser?.uid);
+      const vercelToken = getUserVercelToken(ctx.firebaseUser?.uid);
       let liveProjectsCount: number | null = null;
 
-      if (result.verified && result.token_configured) {
+      if (result.verified && vercelToken) {
         try {
           const resp = await fetch('https://api.vercel.com/v9/projects?limit=10', {
             headers: {
-              Authorization: `Bearer ${process.env['VERCEL_TOKEN']}`,
+              Authorization: `Bearer ${vercelToken}`,
             },
           });
           if (resp.ok) {
@@ -482,35 +495,36 @@ export async function executeMcpToolCall(
           ...(liveProjectsCount !== null ? { live_projects_accessible: liveProjectsCount } : {}),
         },
         result.verified
-          ? `Vercel Client ID verified${liveProjectsCount !== null ? ` (${liveProjectsCount} projects accessible)` : ''}`
-          : result.reason || 'VERCEL_CLIENT_ID not configured',
+          ? `Vercel connected via ${result.auth_mode === 'user_token' ? 'your account token' : result.auth_mode === 'token' ? 'VERCEL_TOKEN' : 'VERCEL_CLIENT_ID'}${liveProjectsCount !== null ? ` (${liveProjectsCount} projects accessible)` : ''}`
+          : result.reason || 'VERCEL_TOKEN not configured',
         result.verified ? 'ok' : 'warning',
       );
     }
 
     case 'vercel.deploy_project':
     case 'deploy_to_vercel': {
-      const vc = verifyVercelClientIdConnection();
+      const vc = verifyVercelClientIdConnection(undefined, ctx.firebaseUser?.uid);
       if (!vc.verified) {
         return finish(
           false,
           {
-            error: 'Vercel Client ID verification required before deploying.',
-            code: 'VERCEL_CLIENT_ID_REQUIRED',
+            error: 'Add your Vercel Token in the app or set VERCEL_TOKEN on the server before deploying.',
+            code: 'VERCEL_TOKEN_REQUIRED',
             details: vc,
           },
-          'Blocked vercel.deploy_project — VERCEL_CLIENT_ID not verified',
+          'Blocked vercel.deploy_project — Vercel Token not configured',
           'warning',
         );
       }
       const project = typeof args['project'] === 'string' ? args['project'].trim() : 'cortex-app';
       const environment = args['environment'] === 'production' ? 'production' : 'preview';
+      const vercelToken = getUserVercelToken(ctx.firebaseUser?.uid);
 
-      if (vc.token_configured && process.env['VERCEL_TOKEN']) {
+      if (vercelToken) {
         try {
           const lookup = await fetch(
             `https://api.vercel.com/v9/projects/${encodeURIComponent(project)}`,
-            { headers: { Authorization: `Bearer ${process.env['VERCEL_TOKEN']}` } },
+            { headers: { Authorization: `Bearer ${vercelToken}` } },
           );
           if (lookup.ok) {
             const proj = (await lookup.json()) as { id?: string; name?: string; latestDeployments?: Array<{ url?: string; readyState?: string }> };
@@ -581,7 +595,7 @@ export async function executeMcpToolCall(
         if (!vc.verified) {
           return finish(
             false,
-            { error: 'VERCEL_CLIENT_ID must be verified before invoking Vercel MCP tools.', details: vc },
+            { error: 'VERCEL_TOKEN must be configured before invoking Vercel MCP tools.', details: vc },
             `Blocked ${mcp.id}.${toolName} — Client ID required`,
             'warning',
           );

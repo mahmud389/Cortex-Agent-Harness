@@ -6,11 +6,13 @@ import {
   KeyRound,
   Layers,
   Lock,
+  Menu,
   Moon,
   RefreshCw,
   ShieldCheck,
   Sun,
   Terminal,
+  X,
 } from 'lucide-react';
 import { CortexLogo } from './CortexLogo';
 import { McpIcon } from './McpIcon';
@@ -18,7 +20,9 @@ import type { AppView, McpServerItem } from '../types/cortex';
 
 interface LandingPageProps {
   mcps: McpServerItem[];
-  onEnterWorkspace: (view?: AppView) => void;
+  onSignInWithGoogle: (targetView?: AppView) => Promise<void>;
+  signingIn?: boolean;
+  authError?: string | null;
   isDark: boolean;
   onToggleTheme: () => void;
 }
@@ -54,12 +58,15 @@ const CATALOG_TABS = ['All Apps', 'Apps & Hosting', 'Code & Deploy', 'Workspace 
 
 export function LandingPage({
   mcps,
-  onEnterWorkspace,
+  onSignInWithGoogle,
+  signingIn = false,
+  authError = null,
   isDark,
   onToggleTheme,
 }: LandingPageProps) {
   const [selectedClient, setSelectedClient] = useState('gemini');
   const [catalogFilter, setCatalogFilter] = useState('All Apps');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const endpointUrl = `${window.location.origin}/api/mcp`;
 
   const clientObj = CLIENTS.find((c) => c.id === selectedClient) || CLIENTS[0];
@@ -71,9 +78,9 @@ export function LandingPage({
 
   return (
     <div className="min-h-screen bg-[#f8fafc] dark:bg-[#0b0c12] text-slate-900 dark:text-slate-100">
-      {/* Top Bar (Strict 3-Zone Contract) */}
+      {/* Top Bar (Strict 3-Zone Contract + Mobile Menu) */}
       <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-[#1c2032] bg-[#f8fafc]/90 dark:bg-[#0b0c12]/90 backdrop-blur-md">
-        <div className="max-w-5xl mx-auto h-16 px-5 flex items-center justify-between gap-8">
+        <div className="max-w-5xl mx-auto h-16 px-5 flex items-center justify-between gap-4 sm:gap-8">
           <a href="#top" className="whitespace-nowrap shrink-0">
             <CortexLogo size="sm" />
           </a>
@@ -90,7 +97,7 @@ export function LandingPage({
             </a>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onToggleTheme}
@@ -101,36 +108,90 @@ export function LandingPage({
             </button>
             <button
               type="button"
-              onClick={() => onEnterWorkspace('hub')}
-              className="h-8 px-4 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              onClick={() => void onSignInWithGoogle('hub')}
+              disabled={signingIn}
+              className="hidden sm:inline-flex items-center justify-center h-8 px-4 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
-              Sign In
+              {signingIn ? 'Signing in...' : 'Sign In'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="md:hidden w-8 h-8 rounded-lg border border-slate-200 dark:border-[#24283d] flex items-center justify-center text-slate-500 dark:text-slate-300 cursor-pointer"
+              aria-label="Toggle navigation menu"
+            >
+              {mobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
             </button>
           </div>
         </div>
+
+        {/* Mobile Minimizable Menu */}
+        {mobileMenuOpen && (
+          <div className="md:hidden border-t border-slate-200 dark:border-[#1c2032] bg-[#f8fafc] dark:bg-[#0e1018] px-5 py-3 space-y-2">
+            <a
+              href="#why-cortex"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block py-2 text-sm text-slate-600 dark:text-slate-300"
+            >
+              Why Cortex
+            </a>
+            <a
+              href="#pkce-flow"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block py-2 text-sm text-slate-600 dark:text-slate-300"
+            >
+              PKCE Auth Flow
+            </a>
+            <a
+              href="#mcp-hub"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block py-2 text-sm text-slate-600 dark:text-slate-300"
+            >
+              Connected MCP Hub
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                void onSignInWithGoogle('hub');
+              }}
+              disabled={signingIn}
+              className="w-full mt-2 h-10 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-sm font-medium cursor-pointer disabled:opacity-60"
+            >
+              {signingIn ? 'Signing in...' : 'Sign in with Google'}
+            </button>
+          </div>
+        )}
       </header>
 
-      <main id="top" className="max-w-5xl mx-auto px-5 py-14 sm:py-20 space-y-20">
+      <main id="top" className="max-w-5xl mx-auto px-5 py-12 sm:py-20 space-y-20">
         {/* Hero */}
         <section className="space-y-8">
           <div className="max-w-3xl space-y-5">
             <p className="font-mono text-xs text-[#8b7cf6] dark:text-[#a79bfa]">
               Cortex | The Development Model Context Protocol Panel of AI Agents
             </p>
-            <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.12] text-slate-900 dark:text-white text-balance">
+            <h1 className="text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.12] text-slate-900 dark:text-white text-balance">
               Free MCP infrastructure for every AI agent. Zero AI brain paywall.
             </h1>
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
-              Connect any AI agent to 16 production development MCP servers—GitHub, Vercel, browser inspection, terminal execution, databases, and full app builders—with OAuth 2.1 + PKCE S256 authentication.
+              Connect any AI agent to 16 production development MCP servers—GitHub, Vercel, browser inspection, terminal execution, databases, and full app builders—with Firebase Auth &amp; OAuth 2.1 + PKCE S256 verification.
             </p>
+
+            {authError && (
+              <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-3.5 py-2 text-xs text-rose-300 max-w-lg">
+                {authError}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => onEnterWorkspace('hub')}
-                className="h-11 px-5 rounded-xl bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
+                onClick={() => void onSignInWithGoogle('hub')}
+                disabled={signingIn}
+                className="h-11 px-5 rounded-xl bg-[#8b7cf6] hover:bg-[#9c8ffa] disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
               >
-                Launch Cortex Panel
+                {signingIn ? 'Signing in with Google...' : 'Sign in with Google to Launch Panel'}
                 <ArrowRight size={15} />
               </button>
               <a
@@ -225,7 +286,7 @@ export function LandingPage({
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => onEnterWorkspace('hub')}
+                    onClick={() => void onSignInWithGoogle('hub')}
                     title={m.name}
                     className="h-11 rounded-lg bg-slate-50 dark:bg-[#151827] border border-slate-200 dark:border-[#22263a] hover:border-[#8b7cf6]/60 flex items-center justify-center transition-colors cursor-pointer"
                   >
@@ -416,18 +477,20 @@ export function LandingPage({
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="button"
-              onClick={() => onEnterWorkspace('oauth')}
-              className="h-10 px-4 rounded-lg bg-slate-100 dark:bg-[#171b2b] border border-slate-200 dark:border-[#262b42] text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={() => void onSignInWithGoogle('oauth')}
+              disabled={signingIn}
+              className="h-10 px-4 rounded-lg bg-slate-100 dark:bg-[#171b2b] border border-slate-200 dark:border-[#262b42] text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <KeyRound size={13} />
               OAuth 2.0 Center
             </button>
             <button
               type="button"
-              onClick={() => onEnterWorkspace('hub')}
-              className="h-10 px-5 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={() => void onSignInWithGoogle('hub')}
+              disabled={signingIn}
+              className="h-10 px-5 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
-              Launch MCP Hub
+              {signingIn ? 'Signing in...' : 'Sign in with Google'}
               <ArrowRight size={13} />
             </button>
           </div>

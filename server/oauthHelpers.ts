@@ -400,8 +400,67 @@ export function verifyPersonalBearerToken(authHeader: string | undefined): Omit<
   return meta;
 }
 
-export function disconnectProviderSession(provider: string): void {
-  verifiedSessions.delete(provider.toLowerCase());
+export interface UserVercelTokenEntry {
+  token: string;
+  username: string | null;
+  email: string | null;
+  name: string | null;
+  masked: string;
+  savedAt: number;
+}
+
+const userVercelTokens = new Map<string, UserVercelTokenEntry>();
+
+function maskSecret(val: string): string {
+  return val.length >= 6 ? `${val.slice(0, 4)}••••${val.slice(-2)}` : val.length > 0 ? '••••••' : '';
+}
+
+export function saveUserVercelToken(
+  userKey: string,
+  token: string,
+  profile: { username?: string | null; email?: string | null; name?: string | null } = {},
+): Omit<UserVercelTokenEntry, 'token'> {
+  const clean = token.trim();
+  const entry: UserVercelTokenEntry = {
+    token: clean,
+    username: profile.username ?? null,
+    email: profile.email ?? null,
+    name: profile.name ?? null,
+    masked: maskSecret(clean),
+    savedAt: Date.now(),
+  };
+  userVercelTokens.set(userKey, entry);
+  const { token: _t, ...meta } = entry;
+  return meta;
+}
+
+export function getUserVercelToken(userKey?: string | null): string | null {
+  if (userKey) {
+    const entry = userVercelTokens.get(userKey);
+    if (entry?.token) return entry.token;
+  }
+  const envToken = process.env['VERCEL_TOKEN']?.trim();
+  return envToken || null;
+}
+
+export function getUserVercelProfile(userKey?: string | null): Omit<UserVercelTokenEntry, 'token'> | null {
+  if (!userKey) return null;
+  const entry = userVercelTokens.get(userKey);
+  if (!entry) return null;
+  const { token: _t, ...meta } = entry;
+  return meta;
+}
+
+export function deleteUserVercelToken(userKey: string): void {
+  userVercelTokens.delete(userKey);
+}
+
+export function disconnectProviderSession(provider: string, userKey?: string | null): void {
+  const normalized = provider.toLowerCase();
+  verifiedSessions.delete(normalized);
+  if (normalized === 'vercel' && userKey) {
+    userVercelTokens.delete(userKey);
+  }
 }
 
 export function verifyGithubPkceConnection(): {
@@ -446,7 +505,7 @@ export function verifyGithubPkceConnection(): {
   };
 }
 
-export function verifyVercelClientIdConnection(expectedClientId?: string): {
+export function verifyVercelClientIdConnection(expectedClientId?: string, userKey?: string | null): {
   connected: boolean;
   verified: boolean;
   client_id_env_var: 'VERCEL_CLIENT_ID';
@@ -455,30 +514,48 @@ export function verifyVercelClientIdConnection(expectedClientId?: string): {
   client_id_matched: boolean;
   masked_client_id: string | null;
   token_configured: boolean;
+  auth_mode: 'user_token' | 'token' | 'client_id' | 'none';
+  account?: { username: string | null; email: string | null; name: string | null } | null;
   reason?: string;
 } {
+  const userEntry = userKey ? userVercelTokens.get(userKey) : undefined;
+  const userTokenConfigured = Boolean(userEntry?.token);
+  const envToken = process.env['VERCEL_TOKEN']?.trim() || '';
+  const envTokenConfigured = envToken.length > 0;
   const rawClientId = process.env['VERCEL_CLIENT_ID']?.trim() || '';
-  const tokenConfigured = Boolean(process.env['VERCEL_TOKEN']?.trim());
+  const tokenConfigured = userTokenConfigured || envTokenConfigured;
   const present = rawClientId.length > 0;
   const formatValid = present && /^[a-zA-Z0-9_-]{6,128}$/.test(rawClientId);
   const matched =
-    present &&
-    (!expectedClientId || expectedClientId.trim().length === 0 || rawClientId === expectedClientId.trim());
-  const masked =
-    rawClientId.length >= 6
-      ? `${rawClientId.slice(0, 4)}••••${rawClientId.slice(-2)}`
+    !expectedClientId || expectedClientId.trim().length === 0 || (present && rawClientId === expectedClientId.trim());
+
+  const masked = userTokenConfigured
+    ? `user:${userEntry!.masked}`
+    : envTokenConfigured
+      ? `token:${maskSecret(envToken)}`
       : present
-        ? '••••••'
+        ? maskSecret(rawClientId)
         : null;
 
-  const verified = present && formatValid && matched;
+  const clientIdVerified = present && formatValid && matched;
+  const verified = tokenConfigured || clientIdVerified;
+  const authMode: 'user_token' | 'token' | 'client_id' | 'none' = userTokenConfigured
+    ? 'user_token'
+    : envTokenConfigured
+      ? 'token'
+      : clientIdVerified
+        ? 'client_id'
+        : 'none';
+
   let reason: string | undefined;
-  if (!present) {
-    reason = 'VERCEL_CLIENT_ID is not set in server environment variables.';
-  } else if (!formatValid) {
-    reason = 'VERCEL_CLIENT_ID format is invalid.';
-  } else if (!matched) {
-    reason = 'VERCEL_CLIENT_ID does not match expected_client_id.';
+  if (!verified) {
+    if (!tokenConfigured && !present) {
+      reason = 'Add your Vercel Token in the app or set VERCEL_TOKEN on the server.';
+    } else if (present && !formatValid) {
+      reason = 'VERCEL_CLIENT_ID format is invalid.';
+    } else if (present && !matched) {
+      reason = 'VERCEL_CLIENT_ID does not match expected_client_id.';
+    }
   }
 
   return {
@@ -490,6 +567,10 @@ export function verifyVercelClientIdConnection(expectedClientId?: string): {
     client_id_matched: matched,
     masked_client_id: masked,
     token_configured: tokenConfigured,
+    auth_mode: authMode,
+    account: userEntry
+      ? { username: userEntry.username, email: userEntry.email, name: userEntry.name }
+      : null,
     reason,
   };
 }
@@ -509,9 +590,9 @@ export function getEnvReadiness(): Array<{
     { key: 'GITHUB_CLIENT_ID', configured: check('GITHUB_CLIENT_ID'), required: true, category: 'GitHub PKCE', note: 'GitHub OAuth App Client ID' },
     { key: 'GITHUB_CLIENT_SECRET', configured: check('GITHUB_CLIENT_SECRET'), required: true, category: 'GitHub PKCE', note: 'Server-side token exchange secret' },
     { key: 'GITHUB_REDIRECT_URI', configured: check('GITHUB_REDIRECT_URI'), required: false, category: 'GitHub PKCE', note: 'Defaults to ${APP_URL}/auth/callback' },
-    { key: 'VERCEL_CLIENT_ID', configured: check('VERCEL_CLIENT_ID'), required: true, category: 'Vercel', note: 'Required for Vercel Client ID verification' },
+    { key: 'VERCEL_TOKEN', configured: check('VERCEL_TOKEN'), required: true, category: 'Vercel', note: 'Auto-configures Vercel deployments with no extra settings' },
+    { key: 'VERCEL_CLIENT_ID', configured: check('VERCEL_CLIENT_ID'), required: false, category: 'Vercel', note: 'Optional legacy Client ID verification' },
     { key: 'VERCEL_CLIENT_SECRET', configured: check('VERCEL_CLIENT_SECRET'), required: false, category: 'Vercel', note: 'Optional OAuth exchange secret' },
-    { key: 'VERCEL_TOKEN', configured: check('VERCEL_TOKEN'), required: false, category: 'Vercel', note: 'Optional server-side deployment token' },
     { key: 'LINEAR_API_KEY', configured: check('LINEAR_API_KEY'), required: false, category: 'External MCP', note: 'Linear issues MCP integration' },
     { key: 'SLACK_BOT_TOKEN', configured: check('SLACK_BOT_TOKEN'), required: false, category: 'External MCP', note: 'Slack Block Kit alerts MCP integration' },
     { key: 'POSTGRES_URL', configured: check('POSTGRES_URL'), required: false, category: 'External MCP', note: 'PostgreSQL schema & migration MCP' },

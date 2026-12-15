@@ -3,6 +3,7 @@ import {
   FolderOpen,
   History,
   Layers,
+  LogOut,
   Moon,
   PanelLeftClose,
   Plus,
@@ -10,7 +11,7 @@ import {
   Server,
   Sun,
   Terminal,
-  LogOut,
+  X,
 } from 'lucide-react';
 import { CortexLogo } from './CortexLogo';
 import type { AppView } from '../types/cortex';
@@ -24,6 +25,8 @@ interface SidebarProps {
   onToggleTheme: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   userEmail: string;
@@ -48,36 +51,54 @@ export function Sidebar({
   onToggleTheme,
   collapsed,
   onToggleCollapse,
+  mobileOpen,
+  onCloseMobile,
   searchQuery,
   onSearchChange,
   userEmail,
   userName,
 }: SidebarProps) {
-  return (
+  const handleSelect = (view: AppView) => {
+    onSelectView(view);
+    onCloseMobile();
+  };
+
+  const sidebarContent = (isMobileDrawer: boolean) => (
     <aside
       className={`${
-        collapsed ? 'w-[68px]' : 'w-[248px]'
-      } shrink-0 bg-[#f1f5f9] dark:bg-[#0e1018] border-r border-slate-200 dark:border-[#1e2235] flex flex-col h-screen transition-all duration-200 select-none`}
+        !isMobileDrawer && collapsed ? 'w-[68px]' : 'w-[248px]'
+      } shrink-0 bg-[#f1f5f9] dark:bg-[#0e1018] border-r border-slate-200 dark:border-[#1e2235] flex flex-col h-full transition-all duration-200 select-none`}
     >
       {/* Top Brand */}
       <div className="px-4 h-14 flex items-center justify-between border-b border-transparent">
         <button
           type="button"
-          onClick={() => onSelectView('chat')}
+          onClick={() => handleSelect('chat')}
           className="cursor-pointer focus:outline-none"
           title="Cortex Home"
         >
-          <CortexLogo size="sm" showText={!collapsed} />
+          <CortexLogo size="sm" showText={isMobileDrawer || !collapsed} />
         </button>
-        {!collapsed && (
+        {isMobileDrawer ? (
           <button
             type="button"
-            onClick={onToggleCollapse}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#191d2e] transition-colors cursor-pointer"
-            title="Collapse sidebar"
+            onClick={onCloseMobile}
+            className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-[#191d2e] transition-colors cursor-pointer"
+            aria-label="Close navigation menu"
           >
-            <PanelLeftClose size={16} />
+            <X size={16} />
           </button>
+        ) : (
+          !collapsed && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#191d2e] transition-colors cursor-pointer"
+              title="Collapse sidebar"
+            >
+              <PanelLeftClose size={16} />
+            </button>
+          )
         )}
       </div>
 
@@ -85,16 +106,19 @@ export function Sidebar({
       <div className="px-3 pt-1 pb-2">
         <button
           type="button"
-          onClick={onNewChat}
+          onClick={() => {
+            onNewChat();
+            onCloseMobile();
+          }}
           className="w-full h-9 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-sm font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-sm"
         >
           <Plus size={16} strokeWidth={2.2} />
-          {!collapsed && <span className="whitespace-nowrap">New chat</span>}
+          {(isMobileDrawer || !collapsed) && <span className="whitespace-nowrap">New chat</span>}
         </button>
       </div>
 
       {/* Search */}
-      {!collapsed && (
+      {(isMobileDrawer || !collapsed) && (
         <div className="px-3 pb-3">
           <div className="relative">
             <Search
@@ -124,7 +148,7 @@ export function Sidebar({
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelectView(item.id)}
+              onClick={() => handleSelect(item.id)}
               title={item.label}
               className={`w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 active
@@ -133,18 +157,18 @@ export function Sidebar({
               }`}
             >
               <Icon size={16} className="shrink-0" />
-              {!collapsed && <span>{item.label}</span>}
+              {(isMobileDrawer || !collapsed) && <span>{item.label}</span>}
             </button>
           );
         })}
 
-        {!collapsed && (
+        {(isMobileDrawer || !collapsed) && (
           <div className="pt-5 px-2.5 space-y-3">
             <div>
               <div className="text-[11px] font-medium text-slate-500 mb-1">Today</div>
               <button
                 type="button"
-                onClick={() => onSelectView('chat')}
+                onClick={() => handleSelect('chat')}
                 className={`w-full text-left px-2 py-1.5 rounded-md text-xs truncate cursor-pointer transition-colors ${
                   activeView === 'chat'
                     ? 'bg-slate-200/80 dark:bg-[#181c2c] text-slate-900 dark:text-slate-100 font-medium'
@@ -158,7 +182,7 @@ export function Sidebar({
               <div className="text-[11px] font-medium text-slate-500 mb-1">7 days</div>
               <button
                 type="button"
-                onClick={() => onSelectView('hub')}
+                onClick={() => handleSelect('hub')}
                 className="w-full text-left px-2 py-1.5 rounded-md text-xs text-slate-500 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-[#151826] truncate cursor-pointer transition-colors"
               >
                 MCP Gateway Setup
@@ -170,7 +194,7 @@ export function Sidebar({
 
       {/* Footer User Row */}
       <div className="p-3 border-t border-slate-200 dark:border-[#1e2235] flex items-center justify-between gap-2">
-        {!collapsed && (
+        {(isMobileDrawer || !collapsed) && (
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#8b7cf6] to-[#4f46e5] text-white text-xs font-semibold flex items-center justify-center shrink-0">
               {userName.slice(0, 2).toUpperCase()}
@@ -184,7 +208,7 @@ export function Sidebar({
           </div>
         )}
         <div className="flex items-center gap-1 shrink-0">
-          {collapsed && (
+          {!isMobileDrawer && collapsed && (
             <button
               type="button"
               onClick={onToggleCollapse}
@@ -198,7 +222,7 @@ export function Sidebar({
             type="button"
             onClick={onSignOut}
             className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-[#191d2e] transition-colors cursor-pointer"
-            title="View Landing Page / Sign Out"
+            title="Sign Out"
           >
             <LogOut size={14} />
           </button>
@@ -213,5 +237,24 @@ export function Sidebar({
         </div>
       </div>
     </aside>
+  );
+
+  return (
+    <>
+      {/* Desktop Sidebar */}
+      <div className="hidden md:flex h-screen shrink-0">{sidebarContent(false)}</div>
+
+      {/* Mobile Slide-Over Drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 h-full shadow-2xl">{sidebarContent(true)}</div>
+        </div>
+      )}
+    </>
   );
 }

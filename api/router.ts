@@ -45,6 +45,7 @@ import {
   sanitizeCustomMcp,
   type CustomMcpAuthMode,
 } from '../server/cortexStore.ts';
+import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from '../server/browserWorker.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -588,6 +589,26 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
     if (pathname === '/api/history' && method === 'GET') {
       sendJson(res, 200, { events: getActivityEvents() });
+      return;
+    }
+
+    // 10b. Real Chromium browser relay endpoint (hosted on Google AI Studio container)
+    if (pathname === '/api/browser/execute' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const tool = typeof body['tool'] === 'string' ? body['tool'].trim() : '';
+      const args =
+        body['args'] && typeof body['args'] === 'object'
+          ? (body['args'] as Record<string, unknown>)
+          : {};
+      const ownerUid = typeof body['owner_uid'] === 'string' ? body['owner_uid'] : null;
+      if (!tool || !BROWSER_WORKER_TOOLS.has(tool)) {
+        sendJson(res, 400, { ok: false, error: `Unknown browser tool "${tool}".` });
+        return;
+      }
+      const outcome = await handleBrowserWorkerTool(tool, args, ownerUid, {
+        skipRemoteRedirect: true,
+      });
+      sendJson(res, outcome.ok ? 200 : 502, outcome);
       return;
     }
 

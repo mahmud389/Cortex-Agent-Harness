@@ -2,6 +2,7 @@ import { getActivityEvents, getAppUrl, getEnvReadiness } from './oauthHelpers.ts
 import { getDisposableProject, listDisposableProjects } from './cortexStore.ts';
 import { getFirebaseProjectId } from './firebaseAuth.ts';
 import { EXTERNAL_MCPS, PRIMARY_MCPS } from './registry.ts';
+import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from './browserWorker.ts';
 
 export interface PlatformHandlerContext {
   toolName: string;
@@ -270,6 +271,11 @@ export async function handlePlatformTool(
   const { toolName, args, githubToken, vercelToken } = ctx;
   const baseUrl = getAppUrl().replace(/\/+$/, '');
   const events = getActivityEvents();
+
+  // ---- REMOTE CHROMIUM BROWSER INSPECTION ENGINE (25 tools) ----
+  if (BROWSER_WORKER_TOOLS.has(toolName)) {
+    return handleBrowserWorkerTool(toolName, args, ctx.firebaseUid);
+  }
 
   // ---- PROJECT STUDIO ----
   if (toolName === 'list_projects') {

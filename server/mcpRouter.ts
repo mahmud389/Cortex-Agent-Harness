@@ -64,14 +64,60 @@ export function getAllMcpTools() {
   return [...gateway, ...platform];
 }
 
-function getEnrichedExternalMcps(onlyPrimary = false) {
-  const gh = verifyGithubPkceConnection();
-  const vc = verifyVercelClientIdConnection();
+function resolveGithubStatus(ctx: McpCallContext) {
+  const base = verifyGithubPkceConnection();
+  const hasEnvToken = Boolean(getGithubAccessToken());
+  if (base.verified) {
+    return { ...base, live_token_available: hasEnvToken };
+  }
+  if (ctx.pkceClaims?.githubLogin) {
+    return {
+      ...base,
+      connected: true,
+      verified: true,
+      auth_method: 'pkce',
+      pkce_verified: true,
+      scopes: ctx.pkceClaims.scopes?.length ? ctx.pkceClaims.scopes : ['read:user', 'repo'],
+      account: ctx.pkceClaims.githubLogin,
+      live_token_available: hasEnvToken,
+      reason: undefined,
+    };
+  }
+  return { ...base, live_token_available: hasEnvToken };
+}
+
+function resolveVercelStatus(ctx: McpCallContext, expectedClientId?: string) {
+  const base = verifyVercelClientIdConnection(expectedClientId, ctx.firebaseUser?.uid);
+  if (base.verified) {
+    return base;
+  }
+  if (ctx.pkceClaims?.vercelUsername) {
+    return {
+      ...base,
+      connected: true,
+      verified: true,
+      token_configured: true,
+      auth_mode: 'user_token' as const,
+      masked_client_id: base.masked_client_id || `pkce:${ctx.pkceClaims.vercelUsername}`,
+      account: {
+        username: ctx.pkceClaims.vercelUsername,
+        email: ctx.pkceClaims.email ?? null,
+        name: null,
+      },
+      reason: undefined,
+    };
+  }
+  return base;
+}
+
+function getEnrichedExternalMcps(onlyPrimary = false, ctx: McpCallContext = { source: 'mcp-client' }) {
+  const gh = resolveGithubStatus(ctx);
+  const vc = resolveVercelStatus(ctx);
 
   return EXTERNAL_MCPS.filter((m) => (onlyPrimary ? m.isPrimary : true)).map((m) => {
     let connectionStatus: 'connected' | 'requires_auth' | 'ready' = 'ready';
     if (m.id === 'github') {
-      connectionStatus = gh.verified || Boolean(getGithubAccessToken()) ? 'connected' : 'requires_auth';
+      connectionStatus = gh.verified || gh.live_token_available ? 'connected' : 'requires_auth';
     } else if (m.id === 'vercel') {
       connectionStatus = vc.verified ? 'connected' : 'requires_auth';
     } else if (m.id === 'cortex') {
@@ -114,14 +160,8 @@ export async function executeMcpToolCall(
   switch (name) {
     case 'cortex.get_platform_status':
     case 'get_system_health': {
-      const ghBase = verifyGithubPkceConnection();
-      const gh = !ghBase.verified && ctx.pkceClaims?.githubLogin
-        ? { ...ghBase, connected: true, verified: true, auth_method: 'pkce', pkce_verified: true, account: ctx.pkceClaims.githubLogin }
-        : ghBase;
-      const vcBase = verifyVercelClientIdConnection(undefined, ctx.firebaseUser?.uid);
-      const vc = !vcBase.verified && ctx.pkceClaims?.vercelUsername
-        ? { ...vcBase, connected: true, verified: true, token_configured: true, auth_mode: 'user_token' as const, account: { username: ctx.pkceClaims.vercelUsername, email: null, name: null } }
-        : vcBase;
+      const gh = resolveGithubStatus(ctx);
+      const vc = resolveVercelStatus(ctx);
       const envReadiness = getEnvReadiness();
       return finish(
         true,
@@ -164,7 +204,7 @@ export async function executeMcpToolCall(
     case 'cortex.list_external_mcps':
     case 'available_connected_mcps': {
       const onlyPrimary = Boolean(args['only_primary']);
-      const list = getEnrichedExternalMcps(onlyPrimary);
+      const list = getEnrichedExternalMcps(onlyPrimary, ctx);
       return finish(
         true,
         {
@@ -253,8 +293,8 @@ export async function executeMcpToolCall(
     case 'cortex.verify_connections': {
       const checkGh = args['verify_github_pkce'] !== false;
       const checkVc = args['verify_vercel_client_id'] !== false;
-      const github = checkGh ? verifyGithubPkceConnection() : null;
-      const vercel = checkVc ? verifyVercelClientIdConnection() : null;
+      const github = checkGh ? resolveGithubStatus(ctx) : null;
+      const vercel = checkVc ? resolveVercelStatus(ctx) : null;
 
       return finish(
         true,
@@ -267,19 +307,19 @@ export async function executeMcpToolCall(
             (!checkGh || github?.verified) && (!checkVc || vercel?.verified),
           ),
         },
-        `Verified connections · GitHub PKCE=${github?.verified ?? 'skipped'} · Vercel Client ID=${vercel?.verified ?? 'skipped'}`,
+        `Verified connections · GitHub PKCE=${github?.verified ?? 'skipped'} · Vercel=${vercel?.verified ?? 'skipped'}`,
         github?.verified && vercel?.verified ? 'ok' : 'warning',
       );
     }
 
     case 'github.verify_pkce_connection':
     case 'connect_github': {
-      const result = verifyGithubPkceConnection();
+      const result = resolveGithubStatus(ctx);
       return finish(
         true,
         result,
         result.verified
-          ? 'GitHub PKCE S256 connection verified'
+          ? `GitHub PKCE S256 connection verified${result.account ? ` (@${result.account})` : ''}`
           : 'GitHub not yet authenticated via PKCE',
         result.verified ? 'ok' : 'warning',
       );
@@ -287,7 +327,7 @@ export async function executeMcpToolCall(
 
     case 'github.list_repos':
     case 'list_repositories': {
-      const gh = verifyGithubPkceConnection();
+      const gh = resolveGithubStatus(ctx);
       const accessToken = getGithubAccessToken();
       if (!gh.verified && !accessToken) {
         return finish(
@@ -377,7 +417,7 @@ export async function executeMcpToolCall(
 
     case 'github.push_files':
     case 'push_to_github': {
-      const gh = verifyGithubPkceConnection();
+      const gh = resolveGithubStatus(ctx);
       const accessToken = getGithubAccessToken();
       if (!gh.verified && !accessToken) {
         return finish(
@@ -476,7 +516,7 @@ export async function executeMcpToolCall(
     case 'get_deployment_providers': {
       const expected =
         typeof args['expected_client_id'] === 'string' ? args['expected_client_id'] : undefined;
-      const result = verifyVercelClientIdConnection(expected, ctx.firebaseUser?.uid);
+      const result = resolveVercelStatus(ctx, expected);
       const vercelToken = getUserVercelToken(ctx.firebaseUser?.uid);
       let liveProjectsCount: number | null = null;
 
@@ -511,7 +551,7 @@ export async function executeMcpToolCall(
 
     case 'vercel.deploy_project':
     case 'deploy_to_vercel': {
-      const vc = verifyVercelClientIdConnection(undefined, ctx.firebaseUser?.uid);
+      const vc = resolveVercelStatus(ctx);
       if (!vc.verified) {
         return finish(
           false,
@@ -588,8 +628,8 @@ export async function executeMcpToolCall(
         );
       }
       if (mcp.id === 'github') {
-        const gh = verifyGithubPkceConnection();
-        if (!gh.verified && !getGithubAccessToken()) {
+        const gh = resolveGithubStatus(ctx);
+        if (!gh.verified && !gh.live_token_available) {
           return finish(
             false,
             { error: 'GitHub PKCE consent must be verified before invoking GitHub MCP tools.', details: gh },
@@ -599,12 +639,12 @@ export async function executeMcpToolCall(
         }
       }
       if (mcp.id === 'vercel') {
-        const vc = verifyVercelClientIdConnection();
+        const vc = resolveVercelStatus(ctx);
         if (!vc.verified) {
           return finish(
             false,
             { error: 'VERCEL_TOKEN must be configured before invoking Vercel MCP tools.', details: vc },
-            `Blocked ${mcp.id}.${toolName} — Client ID required`,
+            `Blocked ${mcp.id}.${toolName} — Vercel Token required`,
             'warning',
           );
         }
@@ -641,26 +681,23 @@ export async function executeMcpToolCall(
     }
 
     case 'get_provider_health': {
-      const ghBase = verifyGithubPkceConnection();
-      const ghConnected =
-        ghBase.connected || Boolean(getGithubAccessToken()) || Boolean(ctx.pkceClaims?.githubLogin);
-      const ghVerified = ghBase.verified || Boolean(ctx.pkceClaims?.githubLogin);
-      const vcBase = verifyVercelClientIdConnection(undefined, ctx.firebaseUser?.uid);
-      const vcConnected = vcBase.connected || Boolean(ctx.pkceClaims?.vercelUsername);
-      const vcVerified = vcBase.verified || Boolean(ctx.pkceClaims?.vercelUsername);
+      const gh = resolveGithubStatus(ctx);
+      const vc = resolveVercelStatus(ctx);
       return finish(
         true,
         {
           firebase_auth: { project_id: getFirebaseProjectId(), configured: Boolean(getFirebaseProjectId()) },
           github: {
-            connected: ghConnected,
-            pkce_verified: ghVerified,
-            account: ghBase.account || ctx.pkceClaims?.githubLogin || null,
+            connected: gh.connected || gh.live_token_available,
+            pkce_verified: gh.verified,
+            live_token_available: gh.live_token_available,
+            account: gh.account || null,
           },
           vercel: {
-            connected: vcConnected,
-            client_id_verified: vcVerified,
-            account: vcBase.account?.username || ctx.pkceClaims?.vercelUsername || null,
+            connected: vc.connected,
+            verified: vc.verified,
+            token_configured: vc.token_configured,
+            account: vc.account?.username || null,
           },
           gateway: { status: 'online', endpoint: '/api/mcp' },
         },

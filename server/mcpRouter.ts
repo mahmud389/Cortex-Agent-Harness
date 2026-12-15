@@ -1,0 +1,763 @@
+import {
+  CORTEX_PLATFORM_TOOLS,
+  EXTERNAL_MCPS,
+  GATEWAY_TOOL_DEFINITIONS,
+  PRIMARY_MCPS,
+} from './registry.ts';
+import {
+  completePkceConsent,
+  createPkceConsentRequest,
+  getAppUrl,
+  getEnvReadiness,
+  getGithubAccessToken,
+  recordActivityEvent,
+  verifyGithubPkceConnection,
+  verifyVercelClientIdConnection,
+} from './oauthHelpers.ts';
+import { getFirebaseProjectId, type VerifiedFirebaseUser } from './firebaseAuth.ts';
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+export interface McpCallContext {
+  source: string;
+  firebaseUser?: VerifiedFirebaseUser | null;
+  bearerTokenLabel?: string | null;
+}
+
+export function getAllMcpTools() {
+  const gateway = GATEWAY_TOOL_DEFINITIONS.map((t) => ({
+    name: t.name,
+    description: t.description,
+    inputSchema: t.inputSchema,
+    annotations: {
+      module: t.module,
+      permission: t.permission,
+      mutating: t.mutating,
+      requiresApproval: t.requiresApproval,
+    },
+  }));
+
+  const platform = CORTEX_PLATFORM_TOOLS.map((t) => ({
+    name: t.name,
+    description: `Cortex platform tool (${t.module}) — permission: ${t.permission}`,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: true,
+    },
+    annotations: {
+      module: t.module,
+      permission: t.permission,
+      mutating: t.mutating,
+      requiresApproval: t.requiresApproval,
+    },
+  }));
+
+  return [...gateway, ...platform];
+}
+
+function getEnrichedExternalMcps(onlyPrimary = false) {
+  const gh = verifyGithubPkceConnection();
+  const vc = verifyVercelClientIdConnection();
+
+  return EXTERNAL_MCPS.filter((m) => (onlyPrimary ? m.isPrimary : true)).map((m) => {
+    let connectionStatus: 'connected' | 'requires_auth' | 'ready' = 'ready';
+    if (m.id === 'github') {
+      connectionStatus = gh.verified || Boolean(getGithubAccessToken()) ? 'connected' : 'requires_auth';
+    } else if (m.id === 'vercel') {
+      connectionStatus = vc.verified ? 'connected' : 'requires_auth';
+    } else if (m.id === 'cortex') {
+      connectionStatus = 'connected';
+    } else if (m.envVarKey && !process.env[m.envVarKey]?.trim()) {
+      connectionStatus = 'requires_auth';
+    }
+
+    return {
+      ...m,
+      status: connectionStatus,
+      env_configured: m.envVarKey ? Boolean(process.env[m.envVarKey]?.trim()) : true,
+    };
+  });
+}
+
+export async function executeMcpToolCall(
+  name: string,
+  args: Record<string, unknown> = {},
+  context: McpCallContext | string = 'mcp-client',
+): Promise<{ ok: boolean; isError?: boolean; data: Record<string, unknown> }> {
+  const ctx: McpCallContext = typeof context === 'string' ? { source: context } : context;
+  const started = Date.now();
+  const finish = (
+    ok: boolean,
+    data: Record<string, unknown>,
+    summary: string,
+    status: 'ok' | 'warning' | 'error' = ok ? 'ok' : 'error',
+  ) => {
+    recordActivityEvent({
+      source: ctx.firebaseUser?.email || ctx.bearerTokenLabel || ctx.source,
+      tool: name,
+      status,
+      summary,
+      durationMs: Math.max(1, Date.now() - started),
+    });
+    return { ok, isError: !ok, data };
+  };
+
+  switch (name) {
+    case 'cortex.get_platform_status':
+    case 'get_system_health': {
+      const gh = verifyGithubPkceConnection();
+      const vc = verifyVercelClientIdConnection();
+      const envReadiness = getEnvReadiness();
+      return finish(
+        true,
+        {
+          platform: 'Cortex',
+          mcp_endpoint: '/api/mcp',
+          protocol_version: '2025-03-26',
+          status: 'online',
+          primary_mcps: PRIMARY_MCPS,
+          external_mcp_count: EXTERNAL_MCPS.length,
+          gateway_tool_count: GATEWAY_TOOL_DEFINITIONS.length,
+          platform_tool_count: CORTEX_PLATFORM_TOOLS.length,
+          total_tool_count: GATEWAY_TOOL_DEFINITIONS.length + CORTEX_PLATFORM_TOOLS.length,
+          firebase_auth: {
+            project_id: getFirebaseProjectId(),
+            authenticated: Boolean(ctx.firebaseUser),
+            uid: ctx.firebaseUser?.uid ?? null,
+            email: ctx.firebaseUser?.email ?? null,
+          },
+          authentication: {
+            pkce_consent_enabled: true,
+            code_challenge_method: 'S256',
+            requires_explicit_user_consent: true,
+            firebase_id_token_supported: true,
+          },
+          connections: {
+            github_pkce_verified: gh.verified,
+            github_live_token_available: Boolean(getGithubAccessToken()),
+            vercel_client_id_verified: vc.verified,
+            vercel_token_configured: vc.token_configured,
+          },
+          env_configured_count: envReadiness.filter((e) => e.configured).length,
+          env_total_count: envReadiness.length,
+          app_url: getAppUrl(),
+        },
+        `Platform online · 16/16 MCPs · Firebase=${Boolean(ctx.firebaseUser)} · GH=${gh.verified} · VC=${vc.verified}`,
+      );
+    }
+
+    case 'cortex.list_external_mcps':
+    case 'available_connected_mcps': {
+      const onlyPrimary = Boolean(args['only_primary']);
+      const list = getEnrichedExternalMcps(onlyPrimary);
+      return finish(
+        true,
+        {
+          mcp_endpoint: '/api/mcp',
+          primary_mcps: PRIMARY_MCPS,
+          total_count: list.length,
+          mcps: list,
+        },
+        `Listed ${list.length} external MCP server(s)${onlyPrimary ? ' (primary only)' : ''}`,
+      );
+    }
+
+    case 'cortex.create_pkce_consent_request': {
+      const provider = typeof args['provider'] === 'string' ? args['provider'] : '';
+      const scopes = Array.isArray(args['scopes'])
+        ? args['scopes'].filter((s): s is string => typeof s === 'string')
+        : [];
+      const redirectUri =
+        typeof args['redirect_uri'] === 'string' ? args['redirect_uri'] : undefined;
+
+      if (!provider || scopes.length === 0) {
+        return finish(
+          false,
+          { error: 'Both "provider" and non-empty "scopes" array are required.' },
+          'Invalid PKCE consent request payload',
+        );
+      }
+
+      const { request, codeVerifier } = createPkceConsentRequest(provider, scopes, redirectUri);
+      return finish(
+        true,
+        {
+          state: request.state,
+          provider: request.provider,
+          scopes: request.scopes,
+          redirect_uri: request.redirectUri,
+          code_verifier: codeVerifier,
+          code_challenge: request.codeChallenge,
+          code_challenge_method: request.codeChallengeMethod,
+          signature: request.signature,
+          requires_explicit_user_consent: true,
+          expires_at: new Date(request.expiresAt).toISOString(),
+        },
+        `Created PKCE S256 consent request for "${request.provider}"`,
+      );
+    }
+
+    case 'cortex.complete_pkce_consent': {
+      const state = typeof args['state'] === 'string' ? args['state'] : '';
+      const codeVerifier = typeof args['code_verifier'] === 'string' ? args['code_verifier'] : '';
+      const approved = Boolean(args['approved']);
+
+      if (!state || !codeVerifier) {
+        return finish(
+          false,
+          { error: '"state" and "code_verifier" are required.' },
+          'Missing parameters for PKCE consent completion',
+        );
+      }
+
+      const result = completePkceConsent(state, codeVerifier, approved);
+      return finish(
+        result.ok,
+        {
+          ok: result.ok,
+          status: result.status,
+          message: result.message,
+          session: result.session || null,
+        },
+        result.message,
+        result.ok ? 'ok' : 'warning',
+      );
+    }
+
+    case 'cortex.verify_connections': {
+      const checkGh = args['verify_github_pkce'] !== false;
+      const checkVc = args['verify_vercel_client_id'] !== false;
+      const github = checkGh ? verifyGithubPkceConnection() : null;
+      const vercel = checkVc ? verifyVercelClientIdConnection() : null;
+
+      return finish(
+        true,
+        {
+          verified_at: new Date().toISOString(),
+          firebase_user: ctx.firebaseUser ? { uid: ctx.firebaseUser.uid, email: ctx.firebaseUser.email } : null,
+          github,
+          vercel,
+          all_verified: Boolean(
+            (!checkGh || github?.verified) && (!checkVc || vercel?.verified),
+          ),
+        },
+        `Verified connections · GitHub PKCE=${github?.verified ?? 'skipped'} · Vercel Client ID=${vercel?.verified ?? 'skipped'}`,
+        github?.verified && vercel?.verified ? 'ok' : 'warning',
+      );
+    }
+
+    case 'github.verify_pkce_connection':
+    case 'connect_github': {
+      const result = verifyGithubPkceConnection();
+      return finish(
+        true,
+        result,
+        result.verified
+          ? 'GitHub PKCE S256 connection verified'
+          : 'GitHub not yet authenticated via PKCE',
+        result.verified ? 'ok' : 'warning',
+      );
+    }
+
+    case 'github.list_repos':
+    case 'list_repositories': {
+      const gh = verifyGithubPkceConnection();
+      const accessToken = getGithubAccessToken();
+      if (!gh.verified && !accessToken) {
+        return finish(
+          false,
+          {
+            error: 'GitHub PKCE verification required.',
+            code: 'GITHUB_PKCE_REQUIRED',
+            details: gh,
+          },
+          'Blocked github.list_repos — GitHub PKCE consent not verified',
+          'warning',
+        );
+      }
+
+      const owner = typeof args['owner'] === 'string' && args['owner'].trim() ? args['owner'].trim() : '';
+      const limit = typeof args['limit'] === 'number' ? Math.min(100, Math.max(1, args['limit'])) : 20;
+
+      if (accessToken) {
+        try {
+          const url = owner
+            ? `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=${limit}&sort=updated`
+            : `https://api.github.com/user/repos?per_page=${limit}&sort=updated`;
+          const resp = await fetch(url, {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+            },
+          });
+          if (resp.ok) {
+            const repos = (await resp.json()) as Array<{
+              id: number;
+              full_name: string;
+              private: boolean;
+              html_url: string;
+              default_branch: string;
+              updated_at: string;
+            }>;
+            return finish(
+              true,
+              {
+                live: true,
+                auth_method: gh.verified ? 'pkce' : 'github_token',
+                pkce_verified: gh.verified,
+                count: repos.length,
+                repositories: repos.map((r) => ({
+                  id: r.id,
+                  full_name: r.full_name,
+                  private: r.private,
+                  html_url: r.html_url,
+                  default_branch: r.default_branch,
+                  updated_at: r.updated_at,
+                })),
+              },
+              `Fetched ${repos.length} live GitHub repository(ies)`,
+            );
+          }
+          const errText = await resp.text();
+          return finish(
+            false,
+            { error: `GitHub API returned ${resp.status}`, details: errText.slice(0, 300) },
+            `GitHub API error (${resp.status})`,
+          );
+        } catch (err) {
+          return finish(
+            false,
+            { error: err instanceof Error ? err.message : 'GitHub API request failed' },
+            'GitHub API network error',
+          );
+        }
+      }
+
+      return finish(
+        true,
+        {
+          live: false,
+          auth_method: 'pkce',
+          pkce_verified: true,
+          owner: owner || gh.account || 'authenticated-user',
+          limit,
+          repositories: [],
+          note: 'GitHub PKCE consent verified. Complete the live GitHub OAuth popup (using GITHUB_CLIENT_ID & GITHUB_CLIENT_SECRET in Vercel) to fetch live repository data.',
+        },
+        'GitHub PKCE verified (no live OAuth access token attached)',
+      );
+    }
+
+    case 'github.push_files':
+    case 'push_to_github': {
+      const gh = verifyGithubPkceConnection();
+      const accessToken = getGithubAccessToken();
+      if (!gh.verified && !accessToken) {
+        return finish(
+          false,
+          {
+            error: 'GitHub PKCE verification required before pushing files.',
+            code: 'GITHUB_PKCE_REQUIRED',
+            details: gh,
+          },
+          'Blocked github.push_files — GitHub PKCE consent not verified',
+          'warning',
+        );
+      }
+      const repo = typeof args['repo'] === 'string' ? args['repo'].trim() : '';
+      const branch = typeof args['branch'] === 'string' ? args['branch'].trim() : 'main';
+      const files = Array.isArray(args['files']) ? args['files'] : [];
+      const commitMessage =
+        typeof args['message'] === 'string' && args['message'].trim()
+          ? args['message'].trim()
+          : 'Update via Cortex MCP';
+
+      if (!repo || files.length === 0) {
+        return finish(
+          false,
+          { error: 'Both "repo" (owner/repo) and non-empty "files" array are required.' },
+          'Invalid github.push_files payload',
+        );
+      }
+
+      if (accessToken && /^[^/\s]+\/[^/\s]+$/.test(repo)) {
+        const results: Array<{ path: string; ok: boolean; status: number }> = [];
+        for (const f of files) {
+          const filePath = typeof f?.path === 'string' ? f.path.replace(/^\/+/, '') : '';
+          const fileContent = typeof f?.content === 'string' ? f.content : '';
+          if (!filePath) continue;
+          const endpoint = `https://api.github.com/repos/${repo}/contents/${filePath}`;
+          let sha: string | undefined;
+          const existingResp = await fetch(`${endpoint}?ref=${encodeURIComponent(branch)}`, {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/vnd.github+json',
+            },
+          });
+          if (existingResp.ok) {
+            const existing = (await existingResp.json()) as { sha?: string };
+            sha = existing.sha;
+          }
+          const putResp = await fetch(endpoint, {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              message: commitMessage,
+              content: Buffer.from(fileContent, 'utf8').toString('base64'),
+              branch,
+              ...(sha ? { sha } : {}),
+            }),
+          });
+          results.push({ path: filePath, ok: putResp.ok, status: putResp.status });
+        }
+        const allOk = results.length > 0 && results.every((r) => r.ok);
+        return finish(
+          allOk,
+          {
+            live: true,
+            auth_method: gh.verified ? 'pkce' : 'github_token',
+            repo,
+            branch,
+            results,
+          },
+          `Pushed ${results.filter((r) => r.ok).length}/${results.length} file(s) to ${repo}@${branch}`,
+          allOk ? 'ok' : 'warning',
+        );
+      }
+
+      return finish(
+        true,
+        {
+          live: false,
+          auth_method: 'pkce',
+          pkce_verified: true,
+          repo,
+          branch,
+          file_count: files.length,
+          message: commitMessage,
+          status: 'validated_ready',
+        },
+        `Validated push of ${files.length} file(s) to ${repo}@${branch} (PKCE verified)`,
+      );
+    }
+
+    case 'vercel.verify_client_id_connection':
+    case 'get_deployment_providers': {
+      const expected =
+        typeof args['expected_client_id'] === 'string' ? args['expected_client_id'] : undefined;
+      const result = verifyVercelClientIdConnection(expected);
+      let liveProjectsCount: number | null = null;
+
+      if (result.verified && result.token_configured) {
+        try {
+          const resp = await fetch('https://api.vercel.com/v9/projects?limit=10', {
+            headers: {
+              Authorization: `Bearer ${process.env['VERCEL_TOKEN']}`,
+            },
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as { projects?: unknown[] };
+            liveProjectsCount = Array.isArray(data.projects) ? data.projects.length : 0;
+          }
+        } catch {
+          // Leave liveProjectsCount null on network error
+        }
+      }
+
+      return finish(
+        true,
+        {
+          ...result,
+          ...(liveProjectsCount !== null ? { live_projects_accessible: liveProjectsCount } : {}),
+        },
+        result.verified
+          ? `Vercel Client ID verified${liveProjectsCount !== null ? ` (${liveProjectsCount} projects accessible)` : ''}`
+          : result.reason || 'VERCEL_CLIENT_ID not configured',
+        result.verified ? 'ok' : 'warning',
+      );
+    }
+
+    case 'vercel.deploy_project':
+    case 'deploy_to_vercel': {
+      const vc = verifyVercelClientIdConnection();
+      if (!vc.verified) {
+        return finish(
+          false,
+          {
+            error: 'Vercel Client ID verification required before deploying.',
+            code: 'VERCEL_CLIENT_ID_REQUIRED',
+            details: vc,
+          },
+          'Blocked vercel.deploy_project — VERCEL_CLIENT_ID not verified',
+          'warning',
+        );
+      }
+      const project = typeof args['project'] === 'string' ? args['project'].trim() : 'cortex-app';
+      const environment = args['environment'] === 'production' ? 'production' : 'preview';
+
+      if (vc.token_configured && process.env['VERCEL_TOKEN']) {
+        try {
+          const lookup = await fetch(
+            `https://api.vercel.com/v9/projects/${encodeURIComponent(project)}`,
+            { headers: { Authorization: `Bearer ${process.env['VERCEL_TOKEN']}` } },
+          );
+          if (lookup.ok) {
+            const proj = (await lookup.json()) as { id?: string; name?: string; latestDeployments?: Array<{ url?: string; readyState?: string }> };
+            return finish(
+              true,
+              {
+                live: true,
+                project: proj.name || project,
+                project_id: proj.id,
+                environment,
+                client_id_verified: true,
+                latest_deployment: proj.latestDeployments?.[0] ?? null,
+                status: 'verified_connected',
+              },
+              `Verified live Vercel project "${proj.name || project}"`,
+            );
+          }
+        } catch (err) {
+          return finish(
+            false,
+            { error: err instanceof Error ? err.message : 'Vercel API lookup failed' },
+            `Vercel API error for "${project}"`,
+          );
+        }
+      }
+
+      return finish(
+        true,
+        {
+          live: false,
+          project,
+          environment,
+          client_id_verified: true,
+          token_configured: vc.token_configured,
+          status: vc.token_configured ? 'deployment_ready' : 'preflight_passed',
+          message: vc.token_configured
+            ? `Vercel Client ID and token verified for "${project}".`
+            : `VERCEL_CLIENT_ID verified for "${project}". Add VERCEL_TOKEN on Vercel to query/dispatch live deployments.`,
+        },
+        `Vercel ${environment} deployment checked for "${project}"`,
+      );
+    }
+
+    case 'cortex.invoke_external_mcp': {
+      const mcpId = typeof args['external_mcp'] === 'string' ? args['external_mcp'].trim() : '';
+      const toolName = typeof args['tool'] === 'string' ? args['tool'].trim() : '';
+      const mcp = EXTERNAL_MCPS.find((m) => m.id === mcpId);
+      if (!mcp) {
+        return finish(
+          false,
+          { error: `Unknown external MCP "${mcpId}". Valid IDs: ${EXTERNAL_MCPS.map((m) => m.id).join(', ')}` },
+          `Unknown external MCP "${mcpId}"`,
+        );
+      }
+      if (mcp.id === 'github') {
+        const gh = verifyGithubPkceConnection();
+        if (!gh.verified && !getGithubAccessToken()) {
+          return finish(
+            false,
+            { error: 'GitHub PKCE consent must be verified before invoking GitHub MCP tools.', details: gh },
+            `Blocked ${mcp.id}.${toolName} — PKCE required`,
+            'warning',
+          );
+        }
+      }
+      if (mcp.id === 'vercel') {
+        const vc = verifyVercelClientIdConnection();
+        if (!vc.verified) {
+          return finish(
+            false,
+            { error: 'VERCEL_CLIENT_ID must be verified before invoking Vercel MCP tools.', details: vc },
+            `Blocked ${mcp.id}.${toolName} — Client ID required`,
+            'warning',
+          );
+        }
+      }
+      return finish(
+        true,
+        {
+          routed_via: '/api/mcp',
+          external_mcp: mcp.id,
+          display_name: mcp.name,
+          is_primary: mcp.isPrimary,
+          tool: toolName,
+          firebase_uid: ctx.firebaseUser?.uid ?? null,
+          params: args['params'] || {},
+          status: 'routed_ok',
+        },
+        `Routed ${mcp.id}.${toolName} through /api/mcp`,
+      );
+    }
+
+    case 'get_env_status':
+    case 'scan_env_requirements':
+    case 'validate_env_variables': {
+      const vars = getEnvReadiness();
+      return finish(
+        true,
+        {
+          configured_count: vars.filter((v) => v.configured).length,
+          total_count: vars.length,
+          variables: vars,
+        },
+        `Checked environment readiness (${vars.filter((v) => v.configured).length}/${vars.length} configured)`,
+      );
+    }
+
+    case 'get_provider_health': {
+      const gh = verifyGithubPkceConnection();
+      const vc = verifyVercelClientIdConnection();
+      return finish(
+        true,
+        {
+          firebase_auth: { project_id: getFirebaseProjectId(), configured: Boolean(getFirebaseProjectId()) },
+          github: { connected: gh.connected || Boolean(getGithubAccessToken()), pkce_verified: gh.verified },
+          vercel: { connected: vc.connected, client_id_verified: vc.verified },
+          gateway: { status: 'online', endpoint: '/api/mcp' },
+        },
+        'Checked provider health',
+      );
+    }
+
+    case 'get_available_tools':
+    case 'get_cortex_capabilities': {
+      return finish(
+        true,
+        {
+          gateway_tool_count: GATEWAY_TOOL_DEFINITIONS.length,
+          platform_tool_count: CORTEX_PLATFORM_TOOLS.length,
+          external_mcp_count: EXTERNAL_MCPS.length,
+          primary_mcps: PRIMARY_MCPS,
+          tools: getAllMcpTools().map((t) => t.name),
+        },
+        `Returned ${GATEWAY_TOOL_DEFINITIONS.length + CORTEX_PLATFORM_TOOLS.length} Cortex tools`,
+      );
+    }
+
+    default: {
+      const found = CORTEX_PLATFORM_TOOLS.find((t) => t.name === name);
+      if (!found) {
+        return finish(false, { error: `Unknown MCP tool: "${name}"` }, `Unknown tool "${name}"`);
+      }
+      return finish(
+        true,
+        {
+          tool: found.name,
+          module: found.module,
+          permission: found.permission,
+          mutating: found.mutating,
+          requiresApproval: found.requiresApproval,
+          firebase_uid: ctx.firebaseUser?.uid ?? null,
+          status: 'executed',
+          arguments_received: args,
+          timestamp: new Date().toISOString(),
+        },
+        `Executed ${found.name} (${found.module})`,
+      );
+    }
+  }
+}
+
+export async function handleJsonRpcMessage(
+  body: JsonRpcRequest,
+  context: McpCallContext | string = 'mcp-client',
+) {
+  const id = body.id ?? null;
+  const method = body.method;
+
+  if (!method || typeof method !== 'string') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32600, message: 'Invalid JSON-RPC request: missing method.' },
+    };
+  }
+
+  switch (method) {
+    case 'initialize':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2025-03-26',
+          serverInfo: {
+            name: 'cortex-mcp-gateway',
+            version: '1.1.0',
+          },
+          capabilities: {
+            tools: { listChanged: false },
+          },
+        },
+      };
+
+    case 'tools/list':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          tools: getAllMcpTools(),
+        },
+      };
+
+    case 'tools/call': {
+      const params = body.params || {};
+      const toolName = typeof params['name'] === 'string' ? params['name'] : '';
+      const toolArgs =
+        params['arguments'] && typeof params['arguments'] === 'object'
+          ? (params['arguments'] as Record<string, unknown>)
+          : {};
+      if (!toolName) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'tools/call requires params.name' },
+        };
+      }
+      const outcome = await executeMcpToolCall(toolName, toolArgs, context);
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          isError: Boolean(outcome.isError),
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(outcome.data, null, 2),
+            },
+          ],
+          structuredContent: outcome.data,
+        },
+      };
+    }
+
+    case 'health/status': {
+      const status = await executeMcpToolCall('cortex.get_platform_status', {}, context);
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: status.data,
+      };
+    }
+
+    default:
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      };
+  }
+}

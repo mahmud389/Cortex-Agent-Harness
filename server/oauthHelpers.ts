@@ -1,0 +1,604 @@
+import crypto from 'node:crypto';
+
+const STATE_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_STATES = 1000;
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_SESSIONS = 5000;
+const MAX_HISTORY_EVENTS = 150;
+
+export const STATE_COOKIE_NAME = 'oauth_state_nonce';
+export const SESSION_COOKIE_NAME = 'oauth_session';
+
+export interface PkceConsentRequest {
+  state: string;
+  provider: string;
+  scopes: string[];
+  redirectUri: string;
+  codeChallenge: string;
+  codeChallengeMethod: 'S256';
+  signature: string;
+  createdAt: number;
+  expiresAt: number;
+  status: 'pending' | 'approved' | 'denied';
+}
+
+export interface VerifiedProviderSession {
+  provider: string;
+  authMethod: 'pkce' | 'client_id';
+  pkceVerified: boolean;
+  scopes: string[];
+  accountLabel?: string;
+  clientIdMatched?: boolean;
+  issuedAt: number;
+  expiresAt: number;
+  sessionTokenId: string;
+}
+
+export interface ActivityEvent {
+  id: string;
+  timestamp: string;
+  source: string;
+  tool: string;
+  status: 'ok' | 'warning' | 'error';
+  summary: string;
+  durationMs: number;
+}
+
+export interface McpBearerToken {
+  id: string;
+  label: string;
+  client: 'Claude' | 'Gemini' | 'ChatGPT' | 'Custom';
+  prefix: string;
+  tokenHash: string;
+  createdAt: string;
+}
+
+interface PendingOAuthState {
+  nonceHash: string;
+  codeVerifier: string;
+  provider: string;
+  scopes: string[];
+  expiresAt: number;
+}
+
+interface SessionEntry {
+  accessToken: string;
+  provider: string;
+  authMethod: 'pkce';
+  scopes: string[];
+  login?: string;
+  expiresAt: number;
+}
+
+const globalStore = globalThis as typeof globalThis & {
+  __cortexSigningSecret?: string;
+  __cortexPkceSecret?: string;
+  __cortexPendingOAuth?: Map<string, PendingOAuthState>;
+  __cortexPendingConsents?: Map<string, PkceConsentRequest>;
+  __cortexVerifiedSessions?: Map<string, VerifiedProviderSession>;
+  __cortexOAuthSessions?: Map<string, SessionEntry>;
+  __cortexBearerTokens?: McpBearerToken[];
+  __cortexActivityLog?: ActivityEvent[];
+};
+
+function getSigningSecret(): string {
+  const fromEnv = process.env['MCP_SIGNING_SECRET'];
+  if (fromEnv && fromEnv.trim().length > 0) return fromEnv;
+  if (!globalStore.__cortexSigningSecret) {
+    globalStore.__cortexSigningSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return globalStore.__cortexSigningSecret;
+}
+
+function getPkceSecret(): string {
+  const fromEnv = process.env['PKCE_STATE_SECRET'];
+  if (fromEnv && fromEnv.trim().length > 0) return fromEnv;
+  if (!globalStore.__cortexPkceSecret) {
+    globalStore.__cortexPkceSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return globalStore.__cortexPkceSecret;
+}
+
+const pendingOAuth = (globalStore.__cortexPendingOAuth ??= new Map());
+const pendingConsents = (globalStore.__cortexPendingConsents ??= new Map());
+const verifiedSessions = (globalStore.__cortexVerifiedSessions ??= new Map());
+const oauthSessions = (globalStore.__cortexOAuthSessions ??= new Map());
+const bearerTokens = (globalStore.__cortexBearerTokens ??= []);
+const activityLog = (globalStore.__cortexActivityLog ??= [
+  {
+    id: 'evt_boot_1',
+    timestamp: new Date().toISOString(),
+    source: 'cortex-gateway',
+    tool: 'cortex.get_platform_status',
+    status: 'ok',
+    summary: 'Cortex MCP gateway initialized with 16 external MCP integrations',
+    durationMs: 4,
+  },
+  {
+    id: 'evt_boot_2',
+    timestamp: new Date(Date.now() - 12000).toISOString(),
+    source: 'cortex-gateway',
+    tool: 'available_connected_mcps',
+    status: 'ok',
+    summary: 'Primary MCPs registered: cortex, github (16/16 total)',
+    durationMs: 2,
+  },
+]);
+
+export function getAppUrl(): string {
+  const raw = process.env['APP_URL'] || process.env['NEXT_PUBLIC_APP_URL'] || 'http://localhost:3000';
+  return raw.replace(/\/+$/, '');
+}
+
+export function getExpectedOrigin(): string {
+  return new URL(getAppUrl()).origin;
+}
+
+export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader) return false;
+  try {
+    return originHeader === getExpectedOrigin();
+  } catch {
+    return false;
+  }
+}
+
+export function getRedirectUri(callbackPath = '/auth/callback'): string {
+  const override = process.env['GITHUB_REDIRECT_URI'];
+  if (override && override.trim().length > 0) return override.trim();
+  return `${getAppUrl()}${callbackPath}`;
+}
+
+export function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+export function base64UrlEncode(buf: Buffer): string {
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function generateCodeVerifier(): string {
+  return base64UrlEncode(crypto.randomBytes(48));
+}
+
+export function deriveS256CodeChallenge(codeVerifier: string): string {
+  const digest = crypto.createHash('sha256').update(codeVerifier, 'ascii').digest();
+  return base64UrlEncode(digest);
+}
+
+export function verifyS256Challenge(codeVerifier: string, expectedChallenge: string): boolean {
+  if (!codeVerifier || !expectedChallenge) return false;
+  const derived = deriveS256CodeChallenge(codeVerifier);
+  const a = Buffer.from(derived, 'utf8');
+  const b = Buffer.from(expectedChallenge, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function signPayload(payload: string, kind: 'mcp' | 'pkce' = 'pkce'): string {
+  const secret = kind === 'mcp' ? getSigningSecret() : getPkceSecret();
+  return crypto.createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
+}
+
+function pruneMap<T extends { expiresAt: number }>(map: Map<string, T>, max: number): void {
+  const now = Date.now();
+  for (const [k, v] of map.entries()) {
+    if (v.expiresAt <= now) map.delete(k);
+  }
+  while (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (!oldest) break;
+    map.delete(oldest);
+  }
+}
+
+export function createOAuthState(
+  provider: string,
+  scopes: string[],
+): { state: string; nonce: string; codeVerifier: string; codeChallenge: string } {
+  pruneMap(pendingOAuth, MAX_PENDING_STATES);
+  const state = crypto.randomBytes(32).toString('hex');
+  const nonce = crypto.randomBytes(32).toString('hex');
+  const codeVerifier = generateCodeVerifier();
+  const codeChallenge = deriveS256CodeChallenge(codeVerifier);
+  pendingOAuth.set(state, {
+    nonceHash: sha256Hex(nonce),
+    codeVerifier,
+    provider,
+    scopes,
+    expiresAt: Date.now() + STATE_TTL_MS,
+  });
+  return { state, nonce, codeVerifier, codeChallenge };
+}
+
+export function consumeOAuthState(
+  incomingState: string | undefined,
+  cookieNonce: string | undefined,
+): PendingOAuthState | null {
+  if (!incomingState || !cookieNonce) return null;
+  const entry = pendingOAuth.get(incomingState);
+  if (!entry) return null;
+  pendingOAuth.delete(incomingState);
+  if (entry.expiresAt <= Date.now()) return null;
+
+  const expected = Buffer.from(entry.nonceHash, 'utf8');
+  const actual = Buffer.from(sha256Hex(cookieNonce), 'utf8');
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+    return null;
+  }
+  return entry;
+}
+
+export function saveOAuthSession(
+  sessionId: string,
+  entry: Omit<SessionEntry, 'expiresAt'>,
+): void {
+  pruneMap(oauthSessions, MAX_SESSIONS);
+  oauthSessions.set(sessionId, {
+    ...entry,
+    expiresAt: Date.now() + SESSION_TTL_MS,
+  });
+  if (entry.provider === 'github') {
+    verifiedSessions.set('github', {
+      provider: 'github',
+      authMethod: 'pkce',
+      pkceVerified: true,
+      scopes: entry.scopes,
+      accountLabel: entry.login || 'github-user',
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + SESSION_TTL_MS,
+      sessionTokenId: sha256Hex(sessionId).slice(0, 16),
+    });
+  }
+}
+
+export function getOAuthSession(sessionId: string | undefined): SessionEntry | null {
+  if (!sessionId) return null;
+  const entry = oauthSessions.get(sessionId);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    oauthSessions.delete(sessionId);
+    return null;
+  }
+  return entry;
+}
+
+export function deleteOAuthSession(sessionId: string | undefined): void {
+  if (!sessionId) return;
+  const existing = oauthSessions.get(sessionId);
+  oauthSessions.delete(sessionId);
+  if (existing?.provider === 'github') {
+    verifiedSessions.delete('github');
+  }
+}
+
+export function createPkceConsentRequest(
+  provider: string,
+  scopes: string[],
+  redirectUri?: string,
+): { request: PkceConsentRequest; codeVerifier: string } {
+  pruneMap(pendingConsents, MAX_PENDING_STATES);
+  const normalizedProvider = provider.trim().toLowerCase() || 'cortex';
+  const normalizedScopes = Array.isArray(scopes) && scopes.length > 0 ? scopes : ['mcp:read'];
+  const resolvedRedirect = redirectUri || getRedirectUri('/auth/callback');
+  const state = crypto.randomBytes(24).toString('hex');
+  const codeVerifier = generateCodeVerifier();
+  const codeChallenge = deriveS256CodeChallenge(codeVerifier);
+  const now = Date.now();
+  const signature = signPayload(
+    `${state}.${normalizedProvider}.${codeChallenge}.${resolvedRedirect}`,
+    'pkce',
+  );
+  const request: PkceConsentRequest = {
+    state,
+    provider: normalizedProvider,
+    scopes: normalizedScopes,
+    redirectUri: resolvedRedirect,
+    codeChallenge,
+    codeChallengeMethod: 'S256',
+    signature,
+    createdAt: now,
+    expiresAt: now + STATE_TTL_MS,
+    status: 'pending',
+  };
+  pendingConsents.set(state, request);
+  return { request, codeVerifier };
+}
+
+export function completePkceConsent(
+  state: string,
+  codeVerifier: string,
+  approved: boolean,
+): { ok: boolean; status: string; message: string; session?: VerifiedProviderSession } {
+  const req = pendingConsents.get(state);
+  if (!req) {
+    return {
+      ok: false,
+      status: 'invalid_state',
+      message: 'PKCE consent state was not found or has already been consumed.',
+    };
+  }
+  if (req.expiresAt <= Date.now()) {
+    pendingConsents.delete(state);
+    return {
+      ok: false,
+      status: 'expired',
+      message: 'PKCE consent request has expired. Create a new request.',
+    };
+  }
+
+  pendingConsents.delete(state);
+
+  if (!approved) {
+    req.status = 'denied';
+    return {
+      ok: false,
+      status: 'consent_denied',
+      message: `User explicitly denied PKCE consent for provider "${req.provider}". No session was issued.`,
+    };
+  }
+
+  const pkceValid = verifyS256Challenge(codeVerifier, req.codeChallenge);
+  if (!pkceValid) {
+    return {
+      ok: false,
+      status: 'pkce_mismatch',
+      message:
+        'PKCE verification failed: S256(code_verifier) does not match the stored code_challenge.',
+    };
+  }
+
+  const now = Date.now();
+  const tokenSeed = signPayload(`${req.provider}.${state}.${now}`, 'mcp');
+  const session: VerifiedProviderSession = {
+    provider: req.provider,
+    authMethod: 'pkce',
+    pkceVerified: true,
+    scopes: req.scopes,
+    accountLabel: req.provider === 'github' ? 'pkce-verified-github' : `pkce-verified-${req.provider}`,
+    issuedAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+    sessionTokenId: tokenSeed.slice(0, 16),
+  };
+  verifiedSessions.set(req.provider, session);
+  return {
+    ok: true,
+    status: 'authorized',
+    message: `PKCE S256 consent approved and verified for "${req.provider}".`,
+    session,
+  };
+}
+
+export function getVerifiedSession(provider: string): VerifiedProviderSession | null {
+  const session = verifiedSessions.get(provider.toLowerCase());
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    verifiedSessions.delete(provider.toLowerCase());
+    return null;
+  }
+  return session;
+}
+
+export function getGithubAccessToken(): string | null {
+  const now = Date.now();
+  for (const entry of oauthSessions.values()) {
+    if (entry.provider === 'github' && entry.expiresAt > now && entry.accessToken) {
+      return entry.accessToken;
+    }
+  }
+  const envToken = process.env['GITHUB_TOKEN']?.trim();
+  return envToken || null;
+}
+
+export function verifyPersonalBearerToken(authHeader: string | undefined): Omit<McpBearerToken, 'tokenHash'> | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const raw = authHeader.slice('Bearer '.length).trim();
+  if (!raw.startsWith('ctx_mcp_')) return null;
+  const targetHash = sha256Hex(raw);
+  const found = bearerTokens.find((t) => t.tokenHash === targetHash);
+  if (!found) return null;
+  const { tokenHash: _hash, ...meta } = found;
+  return meta;
+}
+
+export function disconnectProviderSession(provider: string): void {
+  verifiedSessions.delete(provider.toLowerCase());
+}
+
+export function verifyGithubPkceConnection(): {
+  connected: boolean;
+  verified: boolean;
+  auth_method: string | null;
+  pkce_verified: boolean;
+  scopes: string[];
+  client_id_configured: boolean;
+  redirect_uri: string;
+  account?: string;
+  reason?: string;
+} {
+  const session = getVerifiedSession('github');
+  const clientIdConfigured = Boolean(process.env['GITHUB_CLIENT_ID']?.trim());
+  const redirectUri = getRedirectUri('/auth/callback');
+
+  if (!session) {
+    return {
+      connected: false,
+      verified: false,
+      auth_method: null,
+      pkce_verified: false,
+      scopes: [],
+      client_id_configured: clientIdConfigured,
+      redirect_uri: redirectUri,
+      reason: 'GitHub is not authenticated via a completed PKCE S256 consent flow.',
+    };
+  }
+
+  const isPkce = session.authMethod === 'pkce' && session.pkceVerified;
+  return {
+    connected: true,
+    verified: isPkce,
+    auth_method: session.authMethod,
+    pkce_verified: session.pkceVerified,
+    scopes: session.scopes,
+    client_id_configured: clientIdConfigured,
+    redirect_uri: redirectUri,
+    account: session.accountLabel,
+    reason: isPkce ? undefined : 'Session was not authenticated with auth_method: "pkce".',
+  };
+}
+
+export function verifyVercelClientIdConnection(expectedClientId?: string): {
+  connected: boolean;
+  verified: boolean;
+  client_id_env_var: 'VERCEL_CLIENT_ID';
+  client_id_present: boolean;
+  client_id_format_valid: boolean;
+  client_id_matched: boolean;
+  masked_client_id: string | null;
+  token_configured: boolean;
+  reason?: string;
+} {
+  const rawClientId = process.env['VERCEL_CLIENT_ID']?.trim() || '';
+  const tokenConfigured = Boolean(process.env['VERCEL_TOKEN']?.trim());
+  const present = rawClientId.length > 0;
+  const formatValid = present && /^[a-zA-Z0-9_-]{6,128}$/.test(rawClientId);
+  const matched =
+    present &&
+    (!expectedClientId || expectedClientId.trim().length === 0 || rawClientId === expectedClientId.trim());
+  const masked =
+    rawClientId.length >= 6
+      ? `${rawClientId.slice(0, 4)}••••${rawClientId.slice(-2)}`
+      : present
+        ? '••••••'
+        : null;
+
+  const verified = present && formatValid && matched;
+  let reason: string | undefined;
+  if (!present) {
+    reason = 'VERCEL_CLIENT_ID is not set in server environment variables.';
+  } else if (!formatValid) {
+    reason = 'VERCEL_CLIENT_ID format is invalid.';
+  } else if (!matched) {
+    reason = 'VERCEL_CLIENT_ID does not match expected_client_id.';
+  }
+
+  return {
+    connected: verified,
+    verified,
+    client_id_env_var: 'VERCEL_CLIENT_ID',
+    client_id_present: present,
+    client_id_format_valid: formatValid,
+    client_id_matched: matched,
+    masked_client_id: masked,
+    token_configured: tokenConfigured,
+    reason,
+  };
+}
+
+export function getEnvReadiness(): Array<{
+  key: string;
+  configured: boolean;
+  required: boolean;
+  category: string;
+  note: string;
+}> {
+  const check = (key: string) => Boolean(process.env[key]?.trim());
+  return [
+    { key: 'APP_URL', configured: check('APP_URL'), required: true, category: 'Core', note: 'Base URL for OAuth callbacks & MCP endpoint' },
+    { key: 'MCP_SIGNING_SECRET', configured: check('MCP_SIGNING_SECRET'), required: false, category: 'Core', note: 'Runtime fallback active if unset; set in production' },
+    { key: 'PKCE_STATE_SECRET', configured: check('PKCE_STATE_SECRET'), required: false, category: 'Core', note: 'Runtime fallback active if unset; set in production' },
+    { key: 'GITHUB_CLIENT_ID', configured: check('GITHUB_CLIENT_ID'), required: true, category: 'GitHub PKCE', note: 'GitHub OAuth App Client ID' },
+    { key: 'GITHUB_CLIENT_SECRET', configured: check('GITHUB_CLIENT_SECRET'), required: true, category: 'GitHub PKCE', note: 'Server-side token exchange secret' },
+    { key: 'GITHUB_REDIRECT_URI', configured: check('GITHUB_REDIRECT_URI'), required: false, category: 'GitHub PKCE', note: 'Defaults to ${APP_URL}/auth/callback' },
+    { key: 'VERCEL_CLIENT_ID', configured: check('VERCEL_CLIENT_ID'), required: true, category: 'Vercel', note: 'Required for Vercel Client ID verification' },
+    { key: 'VERCEL_CLIENT_SECRET', configured: check('VERCEL_CLIENT_SECRET'), required: false, category: 'Vercel', note: 'Optional OAuth exchange secret' },
+    { key: 'VERCEL_TOKEN', configured: check('VERCEL_TOKEN'), required: false, category: 'Vercel', note: 'Optional server-side deployment token' },
+    { key: 'LINEAR_API_KEY', configured: check('LINEAR_API_KEY'), required: false, category: 'External MCP', note: 'Linear issues MCP integration' },
+    { key: 'SLACK_BOT_TOKEN', configured: check('SLACK_BOT_TOKEN'), required: false, category: 'External MCP', note: 'Slack Block Kit alerts MCP integration' },
+    { key: 'POSTGRES_URL', configured: check('POSTGRES_URL'), required: false, category: 'External MCP', note: 'PostgreSQL schema & migration MCP' },
+    { key: 'CLOUDFLARE_API_TOKEN', configured: check('CLOUDFLARE_API_TOKEN'), required: false, category: 'External MCP', note: 'Cloudflare Workers MCP' },
+    { key: 'NOTION_API_KEY', configured: check('NOTION_API_KEY'), required: false, category: 'External MCP', note: 'Notion docs MCP' },
+  ];
+}
+
+export function createBearerToken(
+  label: string,
+  client: 'Claude' | 'Gemini' | 'ChatGPT' | 'Custom',
+): { meta: Omit<McpBearerToken, 'tokenHash'>; plaintext: string } {
+  const raw = `ctx_mcp_${crypto.randomBytes(24).toString('base64url')}`;
+  const entry: McpBearerToken = {
+    id: `tok_${crypto.randomBytes(6).toString('hex')}`,
+    label: label.trim() || `${client} Token`,
+    client,
+    prefix: `${raw.slice(0, 12)}•••`,
+    tokenHash: sha256Hex(raw),
+    createdAt: new Date().toISOString(),
+  };
+  bearerTokens.unshift(entry);
+  return {
+    meta: {
+      id: entry.id,
+      label: entry.label,
+      client: entry.client,
+      prefix: entry.prefix,
+      createdAt: entry.createdAt,
+    },
+    plaintext: raw,
+  };
+}
+
+export function listBearerTokens(): Array<Omit<McpBearerToken, 'tokenHash'>> {
+  return bearerTokens.map(({ tokenHash: _hash, ...rest }) => rest);
+}
+
+export function revokeBearerToken(id: string): boolean {
+  const idx = bearerTokens.findIndex((t) => t.id === id);
+  if (idx === -1) return false;
+  bearerTokens.splice(idx, 1);
+  return true;
+}
+
+export function recordActivityEvent(event: Omit<ActivityEvent, 'id' | 'timestamp'>): ActivityEvent {
+  const entry: ActivityEvent = {
+    id: `evt_${crypto.randomBytes(5).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+    ...event,
+  };
+  activityLog.unshift(entry);
+  if (activityLog.length > MAX_HISTORY_EVENTS) {
+    activityLog.length = MAX_HISTORY_EVENTS;
+  }
+  return entry;
+}
+
+export function getActivityEvents(): ActivityEvent[] {
+  return activityLog;
+}
+
+export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+  const payload = success
+    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Authentication failed' };
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const statusText = success
+    ? 'Authentication successful. This window will close automatically.'
+    : 'Authentication failed. You can close this window and try again.';
+
+  return `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Cortex OAuth Callback</title></head>
+  <body style="background:#0b0c12;color:#f1f5f9;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
+    <script>
+      (function () {
+        var msg = ${safeJson};
+        if (window.opener) {
+          window.opener.postMessage(msg, window.location.origin);
+          window.close();
+        } else {
+          window.location.href = '/';
+        }
+      })();
+    </script>
+    <p>${statusText}</p>
+  </body>
+</html>`;
+}

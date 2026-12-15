@@ -1,0 +1,336 @@
+import { useCallback, useEffect, useState } from 'react';
+import { doc, setDoc } from 'firebase/firestore';
+import { Sidebar } from './components/Sidebar';
+import { ChatView } from './components/ChatView';
+import { McpHubView } from './components/McpHubView';
+import { ExploreView } from './components/ExploreView';
+import { TerminalView } from './components/TerminalView';
+import { LibraryView } from './components/LibraryView';
+import { FilesView } from './components/FilesView';
+import { HistoryView } from './components/HistoryView';
+import { OAuthCenter } from './components/OAuthCenter';
+import { LandingPage } from './components/LandingPage';
+import { useFirebaseAuth } from './context/FirebaseContext';
+import { db, handleFirestoreError, OperationType } from './lib/firebase';
+import { callMcpRpc, callMcpTool } from './lib/mcpClient';
+import type {
+  ActivityEvent,
+  AppView,
+  BearerTokenMeta,
+  ChatMessage,
+  EnvReadinessVar,
+  GithubConnectionStatus,
+  McpServerItem,
+  McpToolItem,
+  MemoryEntry,
+  SavedAppItem,
+  SavedPrompt,
+  VercelConnectionStatus,
+  WorkspaceFile,
+} from './types/cortex';
+
+const DEFAULT_SAVED_APPS: SavedAppItem[] = [
+  {
+    id: 'app_cortex_gw',
+    name: 'Cortex Control Plane',
+    description: 'Primary MCP gateway exposing /api/mcp with 16 external MCP integrations.',
+    filesCount: 18,
+    entry: 'index.html',
+  },
+  {
+    id: 'app_pkce_auth',
+    name: 'OAuth 2.1 PKCE Portal',
+    description: 'Explicit S256 consent verification center for GitHub and Vercel connections.',
+    filesCount: 9,
+    entry: 'src/App.tsx',
+  },
+];
+
+function loadLocal<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const { user, signOutUser } = useFirebaseAuth();
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    window.location.pathname === '/oauth/authorize' ? 'oauth' : 'hub',
+  );
+  const [isDark, setIsDark] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Server-backed MCP & auth state
+  const [mcps, setMcps] = useState<McpServerItem[]>([]);
+  const [tools, setTools] = useState<McpToolItem[]>([]);
+  const [github, setGithub] = useState<GithubConnectionStatus | null>(null);
+  const [vercel, setVercel] = useState<VercelConnectionStatus | null>(null);
+  const [envVars, setEnvVars] = useState<EnvReadinessVar[]>([]);
+  const [tokens, setTokens] = useState<BearerTokenMeta[]>([]);
+  const [events, setEvents] = useState<ActivityEvent[]>([]);
+
+  // Workspace local state
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [files, setFiles] = useState<WorkspaceFile[]>(() =>
+    loadLocal('cortex_workspace_files', []),
+  );
+  const [memories, setMemories] = useState<MemoryEntry[]>(() =>
+    loadLocal('cortex_memories', []),
+  );
+  const [prompts, setPrompts] = useState<SavedPrompt[]>(() =>
+    loadLocal('cortex_prompts', []),
+  );
+
+  const userName = user?.displayName || 'Cortex User';
+  const userEmail = user?.email || 'Sign in with Google';
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+  }, [isDark]);
+
+  useEffect(() => {
+    localStorage.setItem('cortex_workspace_files', JSON.stringify(files));
+  }, [files]);
+
+  useEffect(() => {
+    localStorage.setItem('cortex_memories', JSON.stringify(memories));
+  }, [memories]);
+
+  useEffect(() => {
+    localStorage.setItem('cortex_prompts', JSON.stringify(prompts));
+  }, [prompts]);
+
+  const syncConnectionToFirestore = useCallback(
+    async (
+      provider: string,
+      authMethod: 'pkce' | 'client_id' | 'firebase',
+      verified: boolean,
+      accountLabel?: string,
+      scopes?: string[],
+    ) => {
+      if (!user) return;
+      const path = `users/${user.uid}/connections/${provider}`;
+      try {
+        await setDoc(
+          doc(db, 'users', user.uid, 'connections', provider),
+          {
+            ownerId: user.uid,
+            provider,
+            authMethod,
+            verified,
+            ...(accountLabel ? { accountLabel: accountLabel.slice(0, 120) } : {}),
+            ...(scopes ? { scopes: scopes.slice(0, 20) } : {}),
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true },
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [user],
+  );
+
+  const refreshServerState = useCallback(async () => {
+    try {
+      const [mcpRes, toolsRes, connRes, envRes, tokRes, histRes] = await Promise.all([
+        callMcpTool<{ mcps: McpServerItem[] }>('cortex.list_external_mcps', {}),
+        callMcpRpc<{ tools: McpToolItem[] }>('tools/list'),
+        fetch('/api/connections', { credentials: 'include' }).then((r) => r.json()),
+        fetch('/api/env/readiness').then((r) => r.json()),
+        fetch('/api/tokens').then((r) => r.json()),
+        fetch('/api/history').then((r) => r.json()),
+      ]);
+
+      if (mcpRes.data?.mcps) setMcps(mcpRes.data.mcps);
+      if (toolsRes.result?.tools) setTools(toolsRes.result.tools);
+      if (connRes?.github) {
+        setGithub(connRes.github);
+        if (connRes.github.verified) {
+          void syncConnectionToFirestore(
+            'github',
+            'pkce',
+            true,
+            connRes.github.account,
+            connRes.github.scopes,
+          );
+        }
+      }
+      if (connRes?.vercel) {
+        setVercel(connRes.vercel);
+        if (connRes.vercel.verified) {
+          void syncConnectionToFirestore(
+            'vercel',
+            'client_id',
+            true,
+            connRes.vercel.masked_client_id || 'VERCEL_CLIENT_ID',
+          );
+        }
+      }
+      if (envRes?.variables) setEnvVars(envRes.variables);
+      if (tokRes?.tokens) setTokens(tokRes.tokens);
+      if (histRes?.events) setEvents(histRes.events);
+    } catch (err) {
+      console.error('Failed to sync Cortex control plane:', err);
+    }
+  }, [syncConnectionToFirestore]);
+
+  useEffect(() => {
+    refreshServerState();
+  }, [refreshServerState]);
+
+  const handleSaveFile = (path: string, content: string) => {
+    setFiles((prev) => {
+      const idx = prev.findIndex((f) => f.path === path);
+      const updated: WorkspaceFile = { path, content, updatedAt: new Date().toISOString() };
+      if (idx === -1) return [...prev, updated];
+      const next = [...prev];
+      next[idx] = updated;
+      return next;
+    });
+  };
+
+  const handleDeleteFile = (path: string) => {
+    setFiles((prev) => prev.filter((f) => f.path !== path));
+  };
+
+  if (activeView === 'landing') {
+    return (
+      <LandingPage
+        mcps={mcps}
+        onEnterWorkspace={(v = 'hub') => setActiveView(v)}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((d) => !d)}
+      />
+    );
+  }
+
+  if (activeView === 'oauth') {
+    return (
+      <OAuthCenter
+        github={github}
+        vercel={vercel}
+        onBack={(v) => setActiveView(v)}
+        onRefresh={refreshServerState}
+        userName={userName}
+        userEmail={userEmail}
+      />
+    );
+  }
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[#f8fafc] dark:bg-[#0b0c12]">
+      <Sidebar
+        activeView={activeView}
+        onSelectView={setActiveView}
+        onNewChat={() => {
+          setMessages([]);
+          setActiveView('chat');
+        }}
+        onSignOut={() => {
+          void signOutUser();
+          setActiveView('landing');
+        }}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((d) => !d)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        userName={userName}
+        userEmail={userEmail}
+      />
+
+      {activeView === 'chat' && (
+        <ChatView
+          messages={messages}
+          onAddMessage={(m) => setMessages((prev) => [...prev, m])}
+          onNavigate={setActiveView}
+          mcpCount={mcps.length || 16}
+          memoryCount={memories.length}
+          filesCount={files.length}
+          userName={userName}
+          onRefreshData={refreshServerState}
+        />
+      )}
+
+      {activeView === 'hub' && (
+        <McpHubView
+          mcps={mcps}
+          github={github}
+          vercel={vercel}
+          envVars={envVars}
+          tokens={tokens}
+          savedApps={DEFAULT_SAVED_APPS}
+          onNavigate={setActiveView}
+          onRefresh={refreshServerState}
+          onSignOut={() => {
+            void signOutUser();
+            setActiveView('landing');
+          }}
+          userName={userName}
+          userEmail={userEmail}
+          totalTools={tools.length}
+        />
+      )}
+
+      {activeView === 'explore' && (
+        <ExploreView tools={tools} onRefresh={refreshServerState} />
+      )}
+
+      {activeView === 'terminal' && (
+        <TerminalView files={files} onRefresh={refreshServerState} />
+      )}
+
+      {activeView === 'library' && (
+        <LibraryView
+          memories={memories}
+          prompts={prompts}
+          onAddMemory={(entry) =>
+            setMemories((prev) => [
+              { id: `mem_${Date.now()}`, createdAt: new Date().toISOString(), ...entry },
+              ...prev,
+            ])
+          }
+          onDeleteMemory={(id) => setMemories((prev) => prev.filter((m) => m.id !== id))}
+          onAddPrompt={(prompt) =>
+            setPrompts((prev) => [{ id: `prm_${Date.now()}`, ...prompt }, ...prev])
+          }
+          onDeletePrompt={(id) => setPrompts((prev) => prev.filter((p) => p.id !== id))}
+          onLaunchPrompt={(text) => {
+            setMessages([
+              {
+                id: `u_${Date.now()}`,
+                role: 'user',
+                content: text,
+                timestamp: new Date().toISOString(),
+              },
+            ]);
+            setActiveView('chat');
+          }}
+        />
+      )}
+
+      {activeView === 'files' && (
+        <FilesView
+          files={files}
+          onSaveFile={handleSaveFile}
+          onDeleteFile={handleDeleteFile}
+        />
+      )}
+
+      {activeView === 'history' && (
+        <HistoryView
+          events={events}
+          envVars={envVars}
+          vercel={vercel}
+          onRefresh={refreshServerState}
+        />
+      )}
+    </div>
+  );
+}

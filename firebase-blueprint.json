@@ -1,0 +1,58 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Cortex user profile (private to the owner).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "McpConnection": {
+      "title": "McpConnection",
+      "description": "User's verified MCP connection metadata (no raw secrets).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authMethod": { "type": "string", "enum": ["pkce", "client_id", "firebase"] },
+        "verified": { "type": "boolean" },
+        "accountLabel": { "type": "string", "maxLength": 120 },
+        "scopes": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "provider", "authMethod", "verified", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Persistent AI context memory entry scoped to the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "key": { "type": "string", "maxLength": 120 },
+        "scope": { "type": "string", "enum": ["global", "session"] },
+        "value": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "key", "scope", "value", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only Cortex user profile document."
+    },
+    "/users/{userId}/connections/{providerId}": {
+      "schema": { "$ref": "#/entities/McpConnection" },
+      "description": "Owner-only MCP connection verification records."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "Owner-only AI context memory entries."
+    }
+  }
+}

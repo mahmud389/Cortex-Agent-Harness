@@ -1,0 +1,476 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Layers,
+  ShieldCheck,
+  Terminal,
+  Wrench,
+} from 'lucide-react';
+import { CortexLogo } from './CortexLogo';
+import { McpIcon } from './McpIcon';
+import { useFirebaseAuth } from '../context/FirebaseContext';
+import type {
+  AppView,
+  GithubConnectionStatus,
+  VercelConnectionStatus,
+} from '../types/cortex';
+import { callMcpTool, isTrustedOAuthOrigin } from '../lib/mcpClient';
+
+interface OAuthCenterProps {
+  github: GithubConnectionStatus | null;
+  vercel: VercelConnectionStatus | null;
+  onBack: (view: AppView) => void;
+  onRefresh: () => void;
+  userName: string;
+  userEmail: string;
+}
+
+interface PendingConsent {
+  state: string;
+  provider: string;
+  scopes: string[];
+  codeVerifier: string;
+  codeChallenge: string;
+  codeChallengeMethod: string;
+  redirectUri: string;
+}
+
+export function OAuthCenter({
+  github,
+  vercel,
+  onBack,
+  onRefresh,
+  userName,
+  userEmail,
+}: OAuthCenterProps) {
+  const { user, signingIn, authError, signInWithGoogle, signOutUser } = useFirebaseAuth();
+  const [copied, setCopied] = useState(false);
+  const [connectingGh, setConnectingGh] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [pendingConsent, setPendingConsent] = useState<PendingConsent | null>(null);
+  const [consentResult, setConsentResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const popupRef = useRef<Window | null>(null);
+  const pollRef = useRef<number | null>(null);
+
+  const callbackUrl = `${window.location.origin}/auth/callback`;
+
+  const stopPolling = () => {
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (!popupRef.current || event.source !== popupRef.current) return;
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingGh(false);
+        setStatusMsg('GitHub OAuth 2.1 + PKCE verified.');
+        onRefresh();
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingGh(false);
+        setStatusMsg(event.data.error || 'GitHub OAuth failed.');
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopPolling();
+    };
+  }, [onRefresh]);
+
+  const handleCopyCallback = () => {
+    navigator.clipboard.writeText(callbackUrl);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  const handleConnectGithubPopup = async () => {
+    setConnectingGh(true);
+    setStatusMsg(null);
+    try {
+      const resp = await fetch('/api/auth/url', { credentials: 'include' });
+      const data = (await resp.json()) as { url?: string; error?: string };
+      if (!resp.ok || !data.url) {
+        setConnectingGh(false);
+        setStatusMsg(data.error || 'GITHUB_CLIENT_ID is not configured on the server.');
+        return;
+      }
+
+      const popup = window.open(data.url, 'oauth_popup', 'width=600,height=700');
+      if (!popup) {
+        setConnectingGh(false);
+        setStatusMsg('Popup blocked. Please allow popups for this site.');
+        return;
+      }
+
+      popupRef.current = popup;
+      stopPolling();
+      pollRef.current = window.setInterval(async () => {
+        if (!popup.closed) return;
+        stopPolling();
+        popupRef.current = null;
+        setConnectingGh(false);
+        onRefresh();
+      }, 500);
+    } catch (err) {
+      setConnectingGh(false);
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to start GitHub OAuth flow.');
+    }
+  };
+
+  const handleDisconnect = async (provider: string) => {
+    await fetch('/api/connections/disconnect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider }),
+    });
+    setConsentResult(null);
+    setStatusMsg(`Disconnected ${provider}.`);
+    onRefresh();
+  };
+
+  const handleCreateConsent = async () => {
+    setConsentResult(null);
+    const res = await callMcpTool<{
+      state: string;
+      provider: string;
+      scopes: string[];
+      code_verifier: string;
+      code_challenge: string;
+      code_challenge_method: string;
+      redirect_uri: string;
+    }>('cortex.create_pkce_consent_request', {
+      provider: 'github',
+      scopes: ['mcp:tools', 'read:user', 'repo'],
+      redirect_uri: callbackUrl,
+    });
+    if (!res.isError && res.data.state) {
+      setPendingConsent({
+        state: res.data.state,
+        provider: res.data.provider,
+        scopes: res.data.scopes,
+        codeVerifier: res.data.code_verifier,
+        codeChallenge: res.data.code_challenge,
+        codeChallengeMethod: res.data.code_challenge_method,
+        redirectUri: res.data.redirect_uri,
+      });
+    }
+  };
+
+  const handleCompleteConsent = async (approved: boolean) => {
+    if (!pendingConsent) return;
+    const res = await callMcpTool<{ ok: boolean; message: string }>(
+      'cortex.complete_pkce_consent',
+      {
+        state: pendingConsent.state,
+        code_verifier: pendingConsent.codeVerifier,
+        approved,
+      },
+    );
+    setConsentResult({
+      ok: Boolean(res.data?.ok),
+      text: res.data?.message || (approved ? 'Consent approved.' : 'Consent denied.'),
+    });
+    setPendingConsent(null);
+    onRefresh();
+  };
+
+  const handleVerifyVercel = async () => {
+    const res = await callMcpTool<{ verified: boolean; reason?: string; masked_client_id?: string | null }>(
+      'vercel.verify_client_id_connection',
+      {},
+    );
+    setStatusMsg(
+      res.data.verified
+        ? `Vercel Client ID verified (${res.data.masked_client_id}).`
+        : res.data.reason || 'VERCEL_CLIENT_ID is not configured on the server.',
+    );
+    onRefresh();
+  };
+
+  return (
+    <div className="min-h-screen w-full bg-[#090a10] text-slate-100 flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-xl rounded-2xl bg-[#11131f] border border-[#24283d] p-5 sm:p-6 shadow-2xl space-y-5">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <CortexLogo size="md" showText={false} />
+            <div>
+              <h1 className="text-base font-semibold text-white">
+                OAuth 2.0 Authorization Center
+              </h1>
+              <p className="text-[11px] font-mono text-slate-400">
+                Firebase Auth · PKCE S256 · Account-Bound
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onBack('hub')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#171a2b] border border-[#282d46] text-xs text-slate-300 hover:text-white cursor-pointer"
+            >
+              <ArrowLeft size={12} />
+              Workspace
+            </button>
+            <ShieldCheck size={16} className="text-[#8b7cf6]" />
+          </div>
+        </div>
+
+        {/* Firebase Auth User Row */}
+        <div className="rounded-xl bg-[#151827] border border-[#23273d] px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#8b7cf6] to-[#4f46e5] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+              {user ? (user.displayName || 'CU').slice(0, 2).toUpperCase() : 'FA'}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-white truncate flex items-center gap-1.5">
+                {user ? user.displayName || userName : 'Firebase Authentication'}
+                {user && <span className="text-[10px] font-mono text-emerald-400">Verified</span>}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {user ? user.email || userEmail : 'Sign in with Google to attach your ID token to /api/mcp'}
+              </div>
+            </div>
+          </div>
+          {user ? (
+            <button
+              type="button"
+              onClick={async () => {
+                await signOutUser();
+                onRefresh();
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#1b1f33] border border-[#2c314c] text-[11px] text-slate-300 cursor-pointer shrink-0"
+            >
+              Sign out
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={async () => {
+                await signInWithGoogle();
+                onRefresh();
+              }}
+              disabled={signingIn}
+              className="px-3 py-1.5 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              {signingIn ? 'Signing in...' : 'Sign in with Google'}
+            </button>
+          )}
+        </div>
+
+        {(statusMsg || authError) && (
+          <div className="rounded-lg bg-[#8b7cf6]/10 border border-[#8b7cf6]/30 px-3 py-2 text-xs text-[#c4b5fd]">
+            {statusMsg || authError}
+          </div>
+        )}
+
+        {/* Section Title */}
+        <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <KeyRound size={12} className="text-[#8b7cf6]" />
+            GITHUB & VERCEL OAUTH 2.1 + PKCE
+          </span>
+          <span>response_type=code</span>
+        </div>
+
+        {/* GitHub PKCE Card */}
+        <div className="rounded-xl bg-[#141725] border border-[#24283e] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <McpIcon id="github" size={16} />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white flex items-center gap-2">
+                  GitHub OAuth 2.0
+                  <span className="text-[10px] font-mono text-[#a79bfa]">PKCE S256</span>
+                </div>
+                <div
+                  className={`text-[11px] flex items-center gap-1 ${
+                    github?.verified ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {github?.verified && <CheckCircle2 size={11} />}
+                  {github?.verified
+                    ? `Verified (${github.account || 'pkce-session'})`
+                    : 'Awaiting PKCE verification'}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleConnectGithubPopup}
+                disabled={connectingGh}
+                className="px-2.5 py-1.5 rounded-lg bg-[#1e2236] border border-[#2c314d] text-[11px] text-slate-200 hover:border-[#8b7cf6] cursor-pointer"
+              >
+                {connectingGh ? 'Waiting...' : github?.verified ? 'Reconnect' : 'Connect'}
+              </button>
+              {github?.verified && (
+                <button
+                  type="button"
+                  onClick={() => handleDisconnect('github')}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-400 cursor-pointer"
+                >
+                  Disconnect
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#0c0e16] border border-[#1f2336] px-3 py-2 flex items-center justify-between gap-2">
+            <span className="text-[10.5px] font-mono text-slate-400 truncate">
+              Callback: {callbackUrl}
+            </span>
+            <button
+              type="button"
+              onClick={handleCopyCallback}
+              className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+              title="Copy callback URL"
+            >
+              {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+            </button>
+          </div>
+        </div>
+
+        {/* Vercel Client ID Card */}
+        <div className="rounded-xl bg-[#141725] border border-[#24283e] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <McpIcon id="vercel" size={15} />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white flex items-center gap-2">
+                  Vercel Deployment
+                  <span className="text-[10px] font-mono text-[#a79bfa]">VERCEL_CLIENT_ID</span>
+                </div>
+                <div
+                  className={`text-[11px] flex items-center gap-1 ${
+                    vercel?.verified ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {vercel?.verified && <CheckCircle2 size={11} />}
+                  {vercel?.verified
+                    ? `Verified (${vercel.masked_client_id})`
+                    : 'Set VERCEL_CLIENT_ID on server'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleVerifyVercel}
+              className="px-2.5 py-1.5 rounded-lg bg-[#1e2236] border border-[#2c314d] text-[11px] text-slate-200 hover:border-[#8b7cf6] cursor-pointer shrink-0"
+            >
+              Verify Client ID
+            </button>
+          </div>
+        </div>
+
+        {/* Explicit PKCE Consent Section */}
+        <div className="pt-2 border-t border-[#22263b] space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Authorize Cortex MCP Client</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Explicitly approve or deny PKCE S256 scopes before a session is issued.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono text-emerald-400 shrink-0">
+              PKCE S256
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-[#0e101a] border border-[#22263a] p-3.5 space-y-2.5">
+            <div className="text-[10.5px] font-mono text-slate-500">REQUESTED MCP SCOPES</div>
+            <div className="flex items-start gap-2.5">
+              <Wrench size={14} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+              <div>
+                <div className="text-xs font-medium text-slate-200">Run Cortex MCP tools</div>
+                <div className="text-[11px] text-slate-500">
+                  Execute /api/mcp tools across 16 external MCP integrations
+                </div>
+              </div>
+            </div>
+            <div className="flex items-start gap-2.5">
+              <Layers size={14} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+              <div>
+                <div className="text-xs font-medium text-slate-200">Create & manage account apps</div>
+                <div className="text-[11px] text-slate-500">
+                  Inspect, preview, and deploy web apps with verified credentials
+                </div>
+              </div>
+            </div>
+            <div className="flex items-start gap-2.5">
+              <Terminal size={14} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+              <div>
+                <div className="text-xs font-medium text-slate-200">Sandboxed terminal & bundler</div>
+                <div className="text-[11px] text-slate-500">
+                  Run safe workspace diagnostics and connection checks
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {pendingConsent && (
+            <div className="rounded-lg bg-[#0c0e16] border border-[#8b7cf6]/40 p-3 font-mono text-[10.5px] text-slate-300 space-y-1">
+              <div className="text-[#a79bfa]">Pending PKCE Challenge ({pendingConsent.codeChallengeMethod})</div>
+              <div className="truncate">state: {pendingConsent.state}</div>
+              <div className="truncate">code_challenge: {pendingConsent.codeChallenge}</div>
+            </div>
+          )}
+
+          {consentResult && (
+            <div
+              className={`rounded-lg px-3 py-2 text-xs border ${
+                consentResult.ok
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              }`}
+            >
+              {consentResult.text}
+            </div>
+          )}
+
+          {!pendingConsent ? (
+            <button
+              type="button"
+              onClick={handleCreateConsent}
+              className="w-full h-10 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              Generate PKCE S256 Consent Request
+              <ArrowRight size={14} />
+            </button>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleCompleteConsent(false)}
+                className="h-10 rounded-lg bg-[#1a1d2e] border border-[#2a2f47] hover:border-rose-500/50 text-slate-200 text-xs font-medium cursor-pointer"
+              >
+                Deny
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCompleteConsent(true)}
+                className="h-10 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                Approve & Authorize
+                <ArrowRight size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

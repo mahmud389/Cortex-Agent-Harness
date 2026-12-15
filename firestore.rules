@@ -1,0 +1,87 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200));
+    }
+
+    function isValidMcpConnection(data, userId, providerId) {
+      return data.keys().hasAll(['ownerId', 'provider', 'authMethod', 'verified', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'provider', 'authMethod', 'verified', 'accountLabel', 'scopes', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.provider is string && data.provider == providerId && isValidId(data.provider)
+        && data.authMethod is string && data.authMethod in ['pkce', 'client_id', 'firebase']
+        && data.verified is bool
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && (!('accountLabel' in data) || (data.accountLabel is string && data.accountLabel.size() <= 120))
+        && (!('scopes' in data) || (data.scopes is list && data.scopes.size() <= 20 && (data.scopes.size() == 0 || data.scopes[0] is string)));
+    }
+
+    function isValidMemoryItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'key', 'scope', 'value', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'key', 'scope', 'value', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.key is string && data.key.size() >= 1 && data.key.size() <= 120
+        && data.scope is string && data.scope in ['global', 'session']
+        && data.value is string && data.value.size() >= 1 && data.value.size() <= 4000
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Private owner-only user profile
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserProfile(request.resource.data, userId);
+      allow update: if isValidId(userId) && isOwner(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])
+        && isValidUserProfile(request.resource.data, userId);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // User's verified MCP connections (GitHub PKCE, Vercel Client ID, etc.)
+      match /connections/{providerId} {
+        allow get: if isValidId(userId) && isValidId(providerId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(providerId) && isOwner(userId)
+          && isValidMcpConnection(request.resource.data, userId, providerId);
+        allow update: if isValidId(userId) && isValidId(providerId) && isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['authMethod', 'verified', 'accountLabel', 'scopes', 'updatedAt'])
+          && isValidMcpConnection(request.resource.data, userId, providerId);
+        allow delete: if isValidId(userId) && isValidId(providerId) && isOwner(userId);
+      }
+
+      // User's persistent AI context memories
+      match /memories/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(memoryId) && isOwner(userId)
+          && isValidMemoryItem(request.resource.data, userId);
+        allow update: if isValidId(userId) && isValidId(memoryId) && isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['key', 'scope', 'value'])
+          && isValidMemoryItem(request.resource.data, userId);
+        allow delete: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+      }
+    }
+  }
+}

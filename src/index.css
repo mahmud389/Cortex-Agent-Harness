@@ -1,0 +1,74 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --cortex-canvas: #f8fafc;
+    --cortex-sidebar: #f1f5f9;
+    --cortex-surface: #ffffff;
+    --cortex-surface-hover: #f1f5f9;
+    --cortex-border: #e2e8f0;
+    --cortex-text: #0f172a;
+    --cortex-text-secondary: #475569;
+    --cortex-text-muted: #64748b;
+    --cortex-accent: #7c6bf0;
+    --cortex-accent-hover: #6c5ce7;
+  }
+
+  .dark {
+    --cortex-canvas: #0b0c12;
+    --cortex-sidebar: #0e1018;
+    --cortex-surface: #131520;
+    --cortex-surface-hover: #191c2b;
+    --cortex-border: #212536;
+    --cortex-text: #f1f5f9;
+    --cortex-text-secondary: #94a3b8;
+    --cortex-text-muted: #64748b;
+    --cortex-accent: #8b7cf6;
+    --cortex-accent-hover: #9d90fa;
+  }
+
+  html {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  body {
+    background-color: var(--cortex-canvas);
+    color: var(--cortex-text);
+  }
+}
+
+.cortex-orb {
+  background: radial-gradient(circle at 38% 32%, #ffffff 0%, #ede9fe 32%, #c4b5fd 68%, #8b7cf6 100%);
+  box-shadow:
+    0 0 42px 8px rgba(139, 124, 246, 0.35),
+    0 0 90px 18px rgba(124, 58, 237, 0.2);
+}
+
+.cortex-logo-mark {
+  background: linear-gradient(135deg, #c4b5fd 0%, #8b7cf6 55%, #7c3aed 100%);
+}
+
+/* Subtle custom scrollbars for dark control plane */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}

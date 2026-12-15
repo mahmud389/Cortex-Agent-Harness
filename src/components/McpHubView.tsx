@@ -1,0 +1,591 @@
+import { useState } from 'react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  LogOut,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { McpIcon } from './McpIcon';
+import type {
+  AppView,
+  BearerTokenMeta,
+  EnvReadinessVar,
+  GithubConnectionStatus,
+  McpServerItem,
+  SavedAppItem,
+  VercelConnectionStatus,
+} from '../types/cortex';
+import { callMcpTool } from '../lib/mcpClient';
+
+interface McpHubViewProps {
+  mcps: McpServerItem[];
+  github: GithubConnectionStatus | null;
+  vercel: VercelConnectionStatus | null;
+  envVars: EnvReadinessVar[];
+  tokens: BearerTokenMeta[];
+  savedApps: SavedAppItem[];
+  onNavigate: (view: AppView) => void;
+  onRefresh: () => void;
+  onSignOut: () => void;
+  userName: string;
+  userEmail: string;
+  totalTools: number;
+}
+
+export function McpHubView({
+  mcps,
+  github,
+  vercel,
+  envVars,
+  tokens,
+  savedApps,
+  onNavigate,
+  onRefresh,
+  onSignOut,
+  userName,
+  userEmail,
+  totalTools,
+}: McpHubViewProps) {
+  const [selectedMcp, setSelectedMcp] = useState<string | null>(null);
+  const [configTab, setConfigTab] = useState<'CLAUDE' | 'GEMINI' | 'GPT'>('CLAUDE');
+  const [tokenLabel, setTokenLabel] = useState('');
+  const [tokenClient, setTokenClient] = useState<'Claude' | 'Gemini' | 'ChatGPT'>('Claude');
+  const [lastIssuedToken, setLastIssuedToken] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
+
+  const endpointUrl = `${window.location.origin}/api/mcp`;
+
+  const copyText = (text: string, key: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(null), 1600);
+  };
+
+  const configJson = JSON.stringify(
+    {
+      mcpServers: {
+        'cortex-backend': {
+          type: 'http',
+          url: endpointUrl,
+          headers: {
+            Authorization: `Bearer ${lastIssuedToken || 'YOUR_CTX_MCP_TOKEN'}`,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const handleCreateToken = async () => {
+    const resp = await fetch('/api/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label: tokenLabel || `${tokenClient} Desktop`,
+        client: tokenClient,
+      }),
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { plaintext: string };
+      setLastIssuedToken(data.plaintext);
+      setTokenLabel('');
+      onRefresh();
+    }
+  };
+
+  const handleRevokeToken = async (id: string) => {
+    await fetch(`/api/tokens/${id}`, { method: 'DELETE' });
+    onRefresh();
+  };
+
+  const handleVerifyBoth = async () => {
+    setVerifyMessage('Verifying GitHub PKCE and Vercel Client ID...');
+    const res = await callMcpTool<{
+      github?: { verified: boolean };
+      vercel?: { verified: boolean };
+    }>('cortex.verify_connections', {
+      verify_github_pkce: true,
+      verify_vercel_client_id: true,
+    });
+    const ghOk = res.data?.github?.verified;
+    const vcOk = res.data?.vercel?.verified;
+    setVerifyMessage(
+      `GitHub PKCE: ${ghOk ? 'Verified' : 'Needs PKCE Consent'} · Vercel Client ID: ${vcOk ? 'Verified' : 'Set VERCEL_CLIENT_ID'}`,
+    );
+    onRefresh();
+  };
+
+  const handleDisconnect = async (provider: string) => {
+    await fetch('/api/connections/disconnect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider }),
+    });
+    onRefresh();
+  };
+
+  const selectedMcpObj = mcps.find((m) => m.id === selectedMcp) || null;
+
+  return (
+    <div className="flex-1 overflow-y-auto bg-[#f8fafc] dark:bg-[#0b0c12] px-5 sm:px-8 py-6">
+      <div className="max-w-5xl mx-auto space-y-6">
+        {/* Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p className="text-[11px] font-mono text-[#8b7cf6] mb-1">
+              Cortex | Development Model Context Protocol Panel
+            </p>
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+              MCP Hub & App Creation
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+              {mcps.length}/16 MCP servers connected · {totalTools} active tools ready for Gemini, ChatGPT, Claude, or any PKCE AI client.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('chat')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#24283d] text-xs font-medium text-slate-900 dark:text-slate-100 hover:border-[#8b7cf6]/50 cursor-pointer whitespace-nowrap"
+            >
+              <MessageSquare size={14} />
+              Open Agent Chat
+            </button>
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#24283d]">
+              <div className="text-right hidden sm:block">
+                <div className="text-[11px] font-medium text-slate-900 dark:text-slate-100 leading-tight">
+                  {userName}
+                </div>
+                <div className="text-[10px] text-slate-500 leading-tight">{userEmail}</div>
+              </div>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="text-xs text-slate-400 hover:text-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                title="Sign out"
+              >
+                <LogOut size={13} />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 16 Connected MCP Hub Apps Grid */}
+        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5">
+          <div className="flex items-center justify-between gap-4 mb-4">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Connected MCP Hub Apps (16/16)
+            </h2>
+            <span className="text-[11px] text-slate-500">
+              Click any app to inspect namespace & status
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {mcps.map((mcp) => {
+              const active = selectedMcp === mcp.id;
+              return (
+                <button
+                  key={mcp.id}
+                  type="button"
+                  onClick={() => setSelectedMcp(active ? null : mcp.id)}
+                  className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#8b7cf6]/10 border-[#8b7cf6]'
+                      : 'bg-slate-50 dark:bg-[#151826] border-slate-200 dark:border-[#22263a] hover:border-[#8b7cf6]/50'
+                  }`}
+                >
+                  <McpIcon id={mcp.id} size={17} />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                      {mcp.shortName}
+                    </div>
+                    <div className="text-[10.5px] text-slate-500 truncate tabular-nums">
+                      {mcp.isPrimary ? 'Primary · ' : ''}
+                      {mcp.sampleTools.length} tool{mcp.sampleTools.length === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {selectedMcpObj && (
+            <div className="mt-4 pt-4 border-t border-slate-200 dark:border-[#212538] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {selectedMcpObj.name}{' '}
+                  <span className="font-mono text-[#a79bfa] font-normal">
+                    ({selectedMcpObj.namespace})
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {selectedMcpObj.description}
+                </p>
+                <div className="text-[11px] font-mono text-slate-500 mt-1.5">
+                  Auth: {selectedMcpObj.authMode} · Status: {selectedMcpObj.status}
+                  {selectedMcpObj.envVarKey ? ` · Env: ${selectedMcpObj.envVarKey}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('explore')}
+                className="px-3 py-1.5 rounded-lg bg-[#8b7cf6] text-white text-xs font-medium cursor-pointer shrink-0"
+              >
+                Test in Tool Runtime
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* Backend MCP Server & Auth Tokens */}
+        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <KeyRound size={16} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Backend MCP Server & Account Auth Tokens
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Supports Standard OAuth 2.1 (PKCE S256) for Gemini, ChatGPT, and Claude connectors — or use personal Bearer tokens below for CLI clients.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 max-w-md">
+            <code className="flex-1 h-9 px-3 rounded-lg bg-slate-100 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs font-mono text-slate-700 dark:text-slate-300 flex items-center truncate">
+              {endpointUrl}
+            </code>
+            <button
+              type="button"
+              onClick={() => copyText(endpointUrl, 'endpoint')}
+              className="h-9 px-3 rounded-lg bg-slate-100 dark:bg-[#181c2c] border border-slate-200 dark:border-[#262b42] text-slate-700 dark:text-slate-200 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedKey === 'endpoint' ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+              Copy
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={tokenLabel}
+              onChange={(e) => setTokenLabel(e.target.value)}
+              placeholder="Token label (e.g. Claude Desktop)"
+              className="flex-1 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+            />
+            <select
+              value={tokenClient}
+              onChange={(e) => setTokenClient(e.target.value as 'Claude' | 'Gemini' | 'ChatGPT')}
+              className="h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+            >
+              <option value="Claude">Claude</option>
+              <option value="Gemini">Gemini</option>
+              <option value="ChatGPT">ChatGPT</option>
+            </select>
+            <button
+              type="button"
+              onClick={handleCreateToken}
+              className="h-9 px-4 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Plus size={14} />
+              Create Token
+            </button>
+          </div>
+
+          {lastIssuedToken && (
+            <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-medium text-emerald-400">
+                  Token issued (copy now — stored hashed on server):
+                </div>
+                <code className="text-[11px] font-mono text-emerald-200 break-all">
+                  {lastIssuedToken}
+                </code>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(lastIssuedToken, 'newtok')}
+                className="px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 text-[11px] cursor-pointer shrink-0"
+              >
+                {copiedKey === 'newtok' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          )}
+
+          {tokens.length > 0 && (
+            <div className="divide-y divide-slate-200 dark:divide-[#212538] border border-slate-200 dark:border-[#212538] rounded-lg">
+              {tokens.map((t) => (
+                <div key={t.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-medium text-slate-900 dark:text-slate-100">{t.label}</span>
+                    <span className="text-slate-500 ml-2 font-mono">{t.prefix} · {t.client}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRevokeToken(t.id)}
+                    className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
+                    title="Revoke token"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Client Config Snippet Tabs */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-1">
+                {(['CLAUDE', 'GEMINI', 'GPT'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setConfigTab(tab)}
+                    className={`px-3 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                      configTab === tab
+                        ? 'bg-[#8b7cf6]/20 text-[#a79bfa]'
+                        : 'text-slate-500 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(configJson, 'cfg')}
+                className="text-[11px] text-slate-400 hover:text-slate-100 inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedKey === 'cfg' ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                Copy JSON
+              </button>
+            </div>
+            <pre className="rounded-xl bg-[#090a10] border border-[#1f2336] p-4 text-[11px] font-mono text-slate-300 overflow-x-auto leading-relaxed">
+              {configJson}
+            </pre>
+          </div>
+        </section>
+
+        {/* Deployment Accounts (GitHub PKCE & Vercel Client ID) */}
+        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck size={16} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Deployment Accounts (GitHub PKCE & Vercel Client ID)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Verify GitHub OAuth 2.1 + PKCE S256 consent and Vercel Client ID identity before running deploy tools.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleVerifyBoth}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#181c2c] border border-slate-200 dark:border-[#272c44] text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw size={12} />
+                Verify Both
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('oauth')}
+                className="px-3 py-1.5 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <KeyRound size={12} />
+                OAuth 2.0 Page
+              </button>
+            </div>
+          </div>
+
+          {verifyMessage && (
+            <div className="rounded-lg bg-[#8b7cf6]/10 border border-[#8b7cf6]/30 px-3 py-2 text-xs text-[#c4b5fd]">
+              {verifyMessage}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {/* GitHub Card */}
+            <div className="rounded-xl bg-slate-50 dark:bg-[#141724] border border-slate-200 dark:border-[#23273a] p-4">
+              <div className="flex items-center gap-2.5 mb-2">
+                <McpIcon id="github" size={16} />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    GitHub
+                    <span className="text-[10px] font-mono text-[#a79bfa]">PKCE S256</span>
+                  </div>
+                  <div
+                    className={`text-[11px] ${
+                      github?.verified ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {github?.verified
+                      ? `Verified · ${github.account || 'pkce-session'}`
+                      : 'PKCE consent required'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 mt-3">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('oauth')}
+                  className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-[#1f2438] text-xs text-slate-800 dark:text-slate-100 hover:bg-[#8b7cf6]/20 cursor-pointer"
+                >
+                  {github?.verified ? 'Re-verify' : 'Connect PKCE'}
+                </button>
+                {github?.verified && (
+                  <button
+                    type="button"
+                    onClick={() => handleDisconnect('github')}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400 cursor-pointer"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Vercel Card */}
+            <div className="rounded-xl bg-slate-50 dark:bg-[#141724] border border-slate-200 dark:border-[#23273a] p-4">
+              <div className="flex items-center gap-2.5 mb-2">
+                <McpIcon id="vercel" size={15} />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                    Vercel
+                    <span className="text-[10px] font-mono text-[#a79bfa]">VERCEL_CLIENT_ID</span>
+                  </div>
+                  <div
+                    className={`text-[11px] ${
+                      vercel?.verified ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {vercel?.verified
+                      ? `Verified · ${vercel.masked_client_id}`
+                      : 'VERCEL_CLIENT_ID not configured'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 mt-3">
+                <button
+                  type="button"
+                  onClick={handleVerifyBoth}
+                  className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-[#1f2438] text-xs text-slate-800 dark:text-slate-100 hover:bg-[#8b7cf6]/20 cursor-pointer"
+                >
+                  Check Client ID
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Environment Readiness */}
+        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Environment Variable Readiness
+            </h2>
+            <span className="text-xs font-mono text-slate-500 tabular-nums">
+              {envVars.filter((v) => v.configured).length}/{envVars.length} configured
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {envVars.map((v) => (
+              <div
+                key={v.key}
+                className="rounded-lg bg-slate-50 dark:bg-[#141724] border border-slate-200 dark:border-[#22263a] px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-mono text-slate-800 dark:text-slate-200 truncate">
+                    {v.key}
+                  </div>
+                  <div className="text-[10px] text-slate-500 truncate">{v.category}</div>
+                </div>
+                <span
+                  className={`text-[10px] font-mono shrink-0 ${
+                    v.configured ? 'text-emerald-400' : v.required ? 'text-amber-400' : 'text-slate-500'
+                  }`}
+                >
+                  {v.configured ? 'Set' : v.required ? 'Missing' : 'Optional'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Saved Account Apps */}
+        <section className="space-y-3 pb-6">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Saved Account Apps ({savedApps.length})
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {savedApps.map((app) => (
+              <div
+                key={app.id}
+                className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-4 flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <McpIcon id="cortex" size={14} />
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {app.name}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-500">MCP</span>
+                  </div>
+                  <p className="text-[11.5px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                    {app.description}
+                  </p>
+                  <div className="text-[10.5px] font-mono text-slate-500 mt-2 tabular-nums">
+                    {app.filesCount} files · entry: {app.entry}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('files')}
+                    className="px-2.5 py-1 rounded-md bg-[#8b7cf6] text-white text-[11px] font-medium cursor-pointer"
+                  >
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('explore')}
+                    className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#1a1e2e] border border-slate-200 dark:border-[#272c44] text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('oauth')}
+                    className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#1a1e2e] border border-slate-200 dark:border-[#272c44] text-[11px] text-sky-400 cursor-pointer"
+                  >
+                    Vercel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('oauth')}
+                    className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#1a1e2e] border border-slate-200 dark:border-[#272c44] text-[11px] text-emerald-400 cursor-pointer"
+                  >
+                    GitHub
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

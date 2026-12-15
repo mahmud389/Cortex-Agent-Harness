@@ -1,0 +1,318 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import dotenv from 'dotenv';
+import { createServer as createViteServer } from 'vite';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createBearerToken,
+  createOAuthState,
+  deleteOAuthSession,
+  disconnectProviderSession,
+  getActivityEvents,
+  getAppUrl,
+  getEnvReadiness,
+  getOAuthSession,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  listBearerTokens,
+  recordActivityEvent,
+  renderOAuthCallbackHtml,
+  revokeBearerToken,
+  saveOAuthSession,
+  verifyGithubPkceConnection,
+  verifyVercelClientIdConnection,
+} from './server/oauthHelpers.ts';
+import { executeMcpToolCall, handleJsonRpcMessage } from './server/mcpRouter.ts';
+import { verifyFirebaseBearerToken } from './server/firebaseAuth.ts';
+import { verifyPersonalBearerToken } from './server/oauthHelpers.ts';
+import { EXTERNAL_MCPS, PRIMARY_MCPS } from './server/registry.ts';
+
+dotenv.config();
+
+const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
+const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
+const GITHUB_SCOPE = 'read:user repo';
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '2mb' }));
+app.use(cookieParser());
+
+const BASE_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/',
+};
+
+const STATE_COOKIE_BASE = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/callback',
+};
+
+// MCP Gateway Endpoint (/api/mcp)
+app.get('/api/mcp', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
+  const status = await executeMcpToolCall('cortex.get_platform_status', {}, {
+    source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'http-get',
+    firebaseUser,
+    bearerTokenLabel: bearerMeta?.label ?? null,
+  });
+  res.json(status.data);
+});
+
+app.post('/api/mcp', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
+  const result = await handleJsonRpcMessage(req.body || {}, {
+    source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'cortex-ui',
+    firebaseUser,
+    bearerTokenLabel: bearerMeta?.label ?? null,
+  });
+  res.json(result);
+});
+
+// Env readiness (never returns secret values)
+app.get('/api/env/readiness', (_req, res) => {
+  res.json({
+    app_url: getAppUrl(),
+    redirect_uri: getRedirectUri('/auth/callback'),
+    variables: getEnvReadiness(),
+  });
+});
+
+// Connection status & verification
+app.get('/api/connections', (_req, res) => {
+  res.json({
+    primary_mcps: PRIMARY_MCPS,
+    external_mcp_count: EXTERNAL_MCPS.length,
+    github: verifyGithubPkceConnection(),
+    vercel: verifyVercelClientIdConnection(),
+  });
+});
+
+app.post('/api/connections/disconnect', (req, res) => {
+  const provider = typeof req.body?.provider === 'string' ? req.body.provider : '';
+  if (provider === 'github') {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    deleteOAuthSession(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+  }
+  if (provider) {
+    disconnectProviderSession(provider);
+    recordActivityEvent({
+      source: 'oauth-center',
+      tool: 'disconnect_provider',
+      status: 'warning',
+      summary: `Disconnected "${provider}" session`,
+      durationMs: 1,
+    });
+  }
+  res.json({
+    ok: true,
+    github: verifyGithubPkceConnection(),
+    vercel: verifyVercelClientIdConnection(),
+  });
+});
+
+// OAuth 2.1 + PKCE GitHub Popup Flow
+app.get('/api/auth/url', (_req, res) => {
+  const clientId = process.env['GITHUB_CLIENT_ID']?.trim();
+  if (!clientId) {
+    res.status(400).json({
+      error: 'GITHUB_CLIENT_ID is not configured on the server. Set it in Settings > Secrets or use the PKCE Consent Simulator below.',
+      configured: false,
+      redirect_uri: getRedirectUri('/auth/callback'),
+    });
+    return;
+  }
+
+  const { state, nonce, codeChallenge } = createOAuthState('github', ['read:user', 'repo']);
+  res.cookie(STATE_COOKIE_NAME, nonce, {
+    ...STATE_COOKIE_BASE,
+    maxAge: 10 * 60 * 1000,
+  });
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: getRedirectUri('/auth/callback'),
+    response_type: 'code',
+    scope: GITHUB_SCOPE,
+    state,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+  });
+  res.json({ url: `${GITHUB_AUTHORIZE_URL}?${params.toString()}` });
+});
+
+app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+  const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+  const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+  const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+  const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+  res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+
+  const pending = consumeOAuthState(state, stateNonce);
+  if (error || !code || !pending) {
+    res
+      .status(400)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth PKCE state'));
+    return;
+  }
+
+  try {
+    const tokenResp = await fetch(GITHUB_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: process.env['GITHUB_CLIENT_ID'] || '',
+        client_secret: process.env['GITHUB_CLIENT_SECRET'] || '',
+        code,
+        code_verifier: pending.codeVerifier,
+        redirect_uri: getRedirectUri('/auth/callback'),
+      }),
+    });
+
+    const tokenData = (await tokenResp.json()) as {
+      access_token?: string;
+      scope?: string;
+      error?: string;
+    };
+    if (!tokenResp.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error || 'Token exchange failed');
+    }
+
+    let login = 'github-user';
+    try {
+      const userResp = await fetch('https://api.github.com/user', {
+        headers: {
+          Authorization: `Bearer ${tokenData.access_token}`,
+          Accept: 'application/vnd.github+json',
+        },
+      });
+      if (userResp.ok) {
+        const userData = (await userResp.json()) as { login?: string };
+        if (userData.login) login = userData.login;
+      }
+    } catch {
+      // Non-fatal profile lookup failure
+    }
+
+    const sessionId = crypto.randomBytes(32).toString('hex');
+    saveOAuthSession(sessionId, {
+      accessToken: tokenData.access_token,
+      provider: 'github',
+      authMethod: 'pkce',
+      scopes: tokenData.scope ? tokenData.scope.split(/[\s,]+/).filter(Boolean) : pending.scopes,
+      login,
+    });
+
+    recordActivityEvent({
+      source: 'github-oauth',
+      tool: 'github.verify_pkce_connection',
+      status: 'ok',
+      summary: `GitHub PKCE OAuth verified for @${login}`,
+      durationMs: 180,
+    });
+
+    res.cookie(SESSION_COOKIE_NAME, sessionId, {
+      ...BASE_COOKIE_OPTIONS,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+    res.type('html').send(renderOAuthCallbackHtml(true));
+  } catch (err) {
+    console.error('OAuth callback error:', err);
+    res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Token exchange failed'));
+  }
+});
+
+app.get('/api/auth/status', (req, res) => {
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const session = getOAuthSession(sid);
+  const gh = verifyGithubPkceConnection();
+  res.json({
+    connected: Boolean(session) || gh.verified,
+    github: gh,
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  if (!isAllowedRequestOrigin(req.headers.origin) && req.headers.origin) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  deleteOAuthSession(sid);
+  res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+  res.json({ ok: true });
+});
+
+// Bearer token management
+app.get('/api/tokens', (_req, res) => {
+  res.json({ tokens: listBearerTokens() });
+});
+
+app.post('/api/tokens', (req, res) => {
+  const label = typeof req.body?.label === 'string' ? req.body.label : 'MCP Client';
+  const clientRaw = typeof req.body?.client === 'string' ? req.body.client : 'Claude';
+  const allowedClients = ['Claude', 'Gemini', 'ChatGPT', 'Custom'] as const;
+  const client = allowedClients.includes(clientRaw as (typeof allowedClients)[number])
+    ? (clientRaw as (typeof allowedClients)[number])
+    : 'Custom';
+  const created = createBearerToken(label, client);
+  recordActivityEvent({
+    source: 'token-vault',
+    tool: 'create_mcp_token',
+    status: 'ok',
+    summary: `Issued Bearer token "${created.meta.label}" for ${created.meta.client}`,
+    durationMs: 2,
+  });
+  res.status(201).json(created);
+});
+
+app.delete('/api/tokens/:id', (req, res) => {
+  const removed = revokeBearerToken(req.params.id);
+  res.json({ ok: removed });
+});
+
+// Activity history
+app.get('/api/history', (_req, res) => {
+  res.json({ events: getActivityEvents() });
+});
+
+// Mount Vite in dev or dist/ in production on port 3000
+async function startServer() {
+  const port = Number(process.env['PORT'] || 3000);
+  if (process.env['NODE_ENV'] !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve('dist');
+    app.use(express.static(distPath));
+    app.get(/.*/, (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Cortex server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer();

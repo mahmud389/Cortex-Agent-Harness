@@ -1,0 +1,6 @@
+{
+  "name": "Cortex",
+  "description": "Unified developer control plane, AI workspace, and Model Context Protocol (MCP) gateway with OAuth 2.1 + PKCE consent and 16 external MCP integrations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

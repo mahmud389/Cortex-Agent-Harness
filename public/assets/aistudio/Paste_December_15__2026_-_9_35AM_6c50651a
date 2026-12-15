@@ -1,0 +1,470 @@
+# Mission: Build the New Cortex Platform
+You are a senior full-stack software architect and AI systems engineer building the **new Cortex platform**—a unified developer control plane, AI workspace, and Model Context Protocol (MCP) gateway. The application must be clean, modular, type-safe, secure, and **deployable directly to Vercel** without build, typecheck, or runtime errors.
+## 1. Platform Overview & Core Architecture
+Build the new **Cortex** web application and its native MCP server exposed at **/api/mcp**.
+Core architectural requirements:
+ 1. **Cortex Application & Control Plane:**
+   * Build a full web application for Cortex where users can view platform health, inspect connected MCP integrations, complete PKCE consent authorization flows, verify GitHub and Vercel connections, test /api/mcp tool calls, and review environment variable readiness.
+   * Design modular UI components and layout regions so that when UI screenshots are provided by the user, the page layout, typography, colors, navigation, cards, spacing, and visual hierarchy can be integrated and matched cleanly without rewriting the underlying MCP or auth architecture.
+ 2. **Cortex MCP Server at /api/mcp:**
+   * Implement the MCP endpoint at /api/mcp supporting standard JSON-RPC / MCP protocol operations (initialize, tools/list, tools/call, and health/status inspection).
+   * Route and expose tools across **16 external MCP integrations** through the Cortex MCP gateway, with **GitHub** (github) and **Cortex** (cortex) established as the **primary / main** integrations.
+   * Include a registry/configuration for all **16 external MCPs** accessible through /api/mcp (for example: cortex [main], github [main], vercel, linear, slack, postgres, supabase, firebase, docker, cloudflare, sentry, notion, jira, aws, stripe, and playwright), with each external MCP having a defined ID, display name, category, auth mode, connection status, and routed tool namespace.
+ 3. **PKCE Consent Authentication:**
+   * Implement **OAuth 2.1 + PKCE (Proof Key for Code Exchange)** using cryptographically random code_verifier values and S256 code_challenge derivations, paired with a state parameter and signed/encrypted session state.
+   * Include an explicit **user consent flow** where the user sees the requested provider, MCP server, and scopes, and must explicitly approve or deny consent before tokens/sessions are issued.
+ 4. **Connection Verification for GitHub (PKCE) and Vercel (Client ID):**
+   * **GitHub Verification:** Explicitly verify that GitHub is authenticated via a completed **PKCE** flow (checking that PKCE parameters were verified, token/session metadata records auth_method: "pkce", scopes are valid, and the token is active/non-expired) before allowing authenticated GitHub MCP operations.
+   * **Vercel Verification:** Explicitly verify that Vercel is connected using its **Vercel Client ID** (VERCEL_CLIENT_ID present, valid format/match, and paired with valid Vercel OAuth/API credentials or verified connection state) before allowing authenticated Vercel MCP operations.
+## 2. Page Design Integration from Screenshots
+ * The user will provide screenshots of the desired page design.
+ * Build clean, well-structured, responsive UI sections and components with clear visual slots/tokens so that once the user shares the screenshots, you can directly apply and match the exact layout, styling, visual components, and design system shown in those screenshots.
+## 3. Required Tool Calls (JSON Specification)
+Implement and expose all tool calls below on /api/mcp (along with their JSON input schemas, handlers, consent/auth enforcement, and structured responses):
+```json
+{
+  "mcp_endpoint": "/api/mcp",
+  "primary_mcps": [
+    "cortex",
+    "github"
+  ],
+  "external_mcp_count": 16,
+  "authentication_and_verification": {
+    "pkce_consent": {
+      "enabled": true,
+      "code_challenge_method": "S256",
+      "requires_explicit_user_consent": true
+    },
+    "github_connection_check": {
+      "must_verify_pkce_auth": true,
+      "required_auth_type": "pkce"
+    },
+    "vercel_connection_check": {
+      "must_verify_client_id": true,
+      "client_id_env_var": "VERCEL_CLIENT_ID"
+    }
+  },
+  "gateway_and_auth_tool_calls": [
+    {
+      "name": "cortex.get_platform_status",
+      "description": "Returns Cortex platform status, /api/mcp server readiness, primary MCPs (Cortex and GitHub), and count of configured external MCPs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cortex.list_external_mcps",
+      "description": "Lists all 16 external MCP integrations available through /api/mcp, highlighting Cortex and GitHub as primary, with connection and auth status.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "only_primary": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cortex.create_pkce_consent_request",
+      "description": "Generates a PKCE code_verifier, S256 code_challenge, state, and consent payload for a target provider or MCP server.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "provider",
+          "scopes"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "redirect_uri": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cortex.complete_pkce_consent",
+      "description": "Records explicit user consent and exchanges/verifies the PKCE code_verifier against the stored S256 code_challenge to establish an authenticated session.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "state",
+          "code_verifier",
+          "approved"
+        ],
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "code_verifier": {
+            "type": "string"
+          },
+          "approved": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cortex.verify_connections",
+      "description": "Verifies both GitHub PKCE authentication and Vercel connection via its Vercel Client ID, returning detailed verification results for each.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "verify_github_pkce": {
+            "type": "boolean",
+            "default": true
+          },
+          "verify_vercel_client_id": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "github.verify_pkce_connection",
+      "description": "Verifies specifically that the GitHub connection is authenticated through PKCE (valid PKCE proof, PKCE auth method, and active credentials).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "github.list_repos",
+      "description": "Lists GitHub repositories after verifying that GitHub is authenticated with PKCE.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "github.push_files",
+      "description": "Pushes repository file updates to a GitHub branch after verifying GitHub PKCE authentication.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repo",
+          "branch",
+          "files"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "content"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vercel.verify_client_id_connection",
+      "description": "Verifies that Vercel is connected and configured with a valid Vercel Client ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_client_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vercel.deploy_project",
+      "description": "Creates a Vercel deployment for a project after verifying the Vercel Client ID connection.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "project"
+        ],
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "production"
+            ],
+            "default": "preview"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cortex.invoke_external_mcp",
+      "description": "Invokes a tool on one of the 16 external MCP servers routed through /api/mcp after verifying consent and connection requirements.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "external_mcp",
+          "tool"
+        ],
+        "properties": {
+          "external_mcp": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "cortex_platform_tools": [
+    { "name": "introduce_ai_agent", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "available_connected_mcps", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "playwright_navigate_and_inspect", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "playwright_capture_screenshot", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "deployment_diff_intelligence", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "visual_regression_test", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "execute_autonomous_loop", "module": "workflow_orchestration", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "create_app", "module": "legacy_compat", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "list_account_apps", "module": "legacy_compat", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "read_account_app", "module": "legacy_compat", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "patch_account_app_file", "module": "legacy_compat", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "run_sandbox_terminal", "module": "legacy_compat", "permission": "execute_safe_commands", "mutating": true, "requiresApproval": false },
+    { "name": "preview_app_bundle", "module": "legacy_compat", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "google_search", "module": "legacy_compat", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "deploy_to_vercel", "module": "legacy_compat", "permission": "deploy_production", "mutating": true, "requiresApproval": false },
+    { "name": "push_to_github", "module": "legacy_compat", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "create_project", "module": "studio", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "list_projects", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_project", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "search_project_files", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_project_tree", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "read_project_file", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "write_project_file", "module": "studio", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "move_project_file", "module": "studio", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "delete_project_file", "module": "studio", "permission": "write_project", "mutating": true, "requiresApproval": true },
+    { "name": "apply_project_patch", "module": "studio", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "compare_project_snapshots", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "create_project_snapshot", "module": "studio", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "restore_project_snapshot", "module": "studio", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "import_project", "module": "studio", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "export_project", "module": "studio", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "detect_framework", "module": "framework_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "inspect_project", "module": "framework_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "detect_package_manager", "module": "framework_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "inspect_project_scripts", "module": "framework_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "inspect_runtime_requirements", "module": "framework_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "detect_monorepo", "module": "framework_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_project_capabilities", "module": "framework_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "recommend_project_configuration", "module": "framework_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_runtime_capabilities", "module": "runtime_build", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "run_command", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": true, "requiresApproval": false },
+    { "name": "install_dependencies", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "start_dev_server", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "stop_dev_server", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "run_build", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "run_project_script", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "run_tests", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "run_linter", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "run_typecheck", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "get_command_output", "module": "runtime_build", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "cancel_command", "module": "runtime_build", "permission": "execute_safe_commands", "mutating": true, "requiresApproval": false },
+    { "name": "get_build_artifacts", "module": "runtime_build", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_preview_url", "module": "runtime_build", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "scan_env_requirements", "module": "environment_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_env_schema", "module": "environment_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_env_status", "module": "environment_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "list_env_targets", "module": "environment_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "set_env_variable", "module": "environment_intelligence", "permission": "write_secrets", "mutating": true, "requiresApproval": false },
+    { "name": "update_env_variable", "module": "environment_intelligence", "permission": "write_secrets", "mutating": true, "requiresApproval": true },
+    { "name": "delete_env_variable", "module": "environment_intelligence", "permission": "write_secrets", "mutating": true, "requiresApproval": true },
+    { "name": "validate_env_variables", "module": "environment_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "compare_env_scopes", "module": "environment_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "sync_env_to_provider", "module": "environment_intelligence", "permission": "write_secrets", "mutating": true, "requiresApproval": false },
+    { "name": "check_secret_exposure", "module": "environment_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_secret_reference", "module": "environment_intelligence", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "connect_github", "module": "git_github", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "list_repositories", "module": "git_github", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "clone_repository", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "create_repository", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "get_repository_status", "module": "git_github", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_git_diff", "module": "git_github", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "create_branch", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "switch_branch", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "commit_changes", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "push_changes", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "pull_changes", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "compare_commits", "module": "git_github", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "create_pull_request", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "get_pull_request", "module": "git_github", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "list_issues", "module": "git_github", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_ci_status", "module": "git_github", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "sync_project_to_github", "module": "git_github", "permission": "manage_repository", "mutating": true, "requiresApproval": false },
+    { "name": "get_deployment_providers", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_deployment_capabilities", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "prepare_deployment", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "validate_deployment_config", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "deploy_project", "module": "deployment", "permission": "deploy_preview", "mutating": true, "requiresApproval": false },
+    { "name": "deploy_preview", "module": "deployment", "permission": "deploy_preview", "mutating": true, "requiresApproval": false },
+    { "name": "deploy_production", "module": "deployment", "permission": "deploy_production", "mutating": true, "requiresApproval": true },
+    { "name": "get_deployment_status", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_deployment_logs", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "list_deployments", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_deployment_details", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "cancel_deployment", "module": "deployment", "permission": "deploy_preview", "mutating": true, "requiresApproval": false },
+    { "name": "promote_deployment", "module": "deployment", "permission": "deploy_production", "mutating": true, "requiresApproval": true },
+    { "name": "rollback_deployment", "module": "deployment", "permission": "deploy_production", "mutating": true, "requiresApproval": true },
+    { "name": "configure_deployment_domain", "module": "deployment", "permission": "manage_domains", "mutating": true, "requiresApproval": true },
+    { "name": "verify_deployment_url", "module": "deployment", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "inspect_page", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_accessibility_tree", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "check_broken_links", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "check_broken_images", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "open_browser", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "navigate_browser", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "click_element", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "fill_form_field", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "capture_screenshot", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_browser_console", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_network_failures", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "test_responsiveness", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "run_user_journey", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "compare_screenshots", "module": "browser_qa", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "diagnose_error", "module": "debugging", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "trace_error_to_source", "module": "debugging", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "suggest_patch", "module": "debugging", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "preview_patch", "module": "debugging", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "apply_patch", "module": "debugging", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "verify_patch", "module": "debugging", "permission": "execute_safe_commands", "mutating": false, "requiresApproval": false },
+    { "name": "revert_patch", "module": "debugging", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "generate_debug_report", "module": "debugging", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_system_health", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_provider_health", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_active_operations", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_operation_status", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_operation_timeline", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_tool_metrics", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_workflow_metrics", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "search_logs", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_operation_logs", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_trace", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_deployment_metrics", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_build_metrics", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_alerts", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "acknowledge_alert", "module": "observability", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "get_audit_events", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "export_telemetry", "module": "observability", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "security_audit", "module": "security_quality", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "dependency_audit", "module": "security_quality", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "secret_scan", "module": "security_quality", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "accessibility_audit", "module": "security_quality", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "seo_audit", "module": "security_quality", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "performance_audit", "module": "security_quality", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "quality_report", "module": "security_quality", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "list_backend_providers", "module": "backend_integrations", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "inspect_backend", "module": "backend_integrations", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "inspect_database_schema", "module": "backend_integrations", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "generate_database_migration", "module": "backend_integrations", "permission": "manage_database", "mutating": true, "requiresApproval": false },
+    { "name": "preview_database_migration", "module": "backend_integrations", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "apply_database_migration", "module": "backend_integrations", "permission": "manage_database", "mutating": true, "requiresApproval": true },
+    { "name": "inspect_auth_configuration", "module": "backend_integrations", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "test_api_endpoint", "module": "backend_integrations", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "inspect_api_routes", "module": "backend_integrations", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_backend_health", "module": "backend_integrations", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "list_templates", "module": "templates_design", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_template", "module": "templates_design", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "create_from_template", "module": "templates_design", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "generate_design_system", "module": "templates_design", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "generate_ui_from_reference", "module": "templates_design", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "analyze_design_reference", "module": "templates_design", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_project_context", "module": "workspace_memory", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "update_project_context", "module": "workspace_memory", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "record_architecture_decision", "module": "workspace_memory", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "get_architecture_decisions", "module": "workspace_memory", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_recent_project_changes", "module": "workspace_memory", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "clear_project_context", "module": "workspace_memory", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "get_cortex_capabilities", "module": "workflow_orchestration", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_available_tools", "module": "workflow_orchestration", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "plan_workflow", "module": "workflow_orchestration", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "execute_workflow", "module": "workflow_orchestration", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "get_workflow_status", "module": "workflow_orchestration", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "get_workflow_logs", "module": "workflow_orchestration", "permission": "read", "mutating": false, "requiresApproval": false },
+    { "name": "resume_workflow", "module": "workflow_orchestration", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "cancel_workflow", "module": "workflow_orchestration", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "request_action_approval", "module": "workflow_orchestration", "permission": "write_project", "mutating": true, "requiresApproval": false },
+    { "name": "get_approval_status", "module": "workflow_orchestration", "permission": "read", "mutating": false, "requiresApproval": false }
+  ]
+}
+
+```
+## 4. Environment Variables & Vercel Deployment
+Configure all environment variables cleanly, document them in .env.example, and validate them on the server so the app can be deployed seamlessly to **Vercel**:
+ * MCP_SIGNING_SECRET — Secret key used to sign and verify MCP tokens, consent states, and session payloads.
+ * PKCE_STATE_SECRET — Secret key used to sign/encrypt PKCE code_verifier / code_challenge and consent state.
+ * GITHUB_CLIENT_ID — GitHub OAuth App client ID for PKCE authorization.
+ * GITHUB_CLIENT_SECRET — GitHub OAuth / token exchange secret (used server-side only).
+ * GITHUB_REDIRECT_URI — Callback URL for GitHub PKCE OAuth flow.
+ * VERCEL_CLIENT_ID — Vercel integration/OAuth Client ID used to verify Vercel connection identity.
+ * VERCEL_CLIENT_SECRET — Vercel OAuth client secret (server-side only, if using OAuth exchange).
+ * VERCEL_TOKEN — Vercel API/deployment token (server-side only).
+ * APP_URL / NEXT_PUBLIC_APP_URL — Base URL of the deployed Cortex application.
+ * Optional configuration variables for the remaining external MCPs in the 16-MCP registry.
+Deployment rules:
+ * Keep all secrets strictly server-side; never leak secret values or tokens into client-side bundles or public API responses.
+ * Include vercel.json (if needed) and ensure production builds, TypeScript checks, and linting succeed cleanly on Vercel.
+## 5. Expected Output Structure
+ 1. Complete project setup with /api/mcp route handler, PKCE consent auth logic, GitHub PKCE verification, Vercel Client ID verification, the 16 external MCP definitions/router (with **Cortex** and **GitHub** as main), and all gateway/auth + Cortex platform tool call handlers.
+ 2. Frontend pages/components ready to integrate the user's UI screenshots once provided, including interactive views for PKCE consent, connection verification, the 16 external MCPs, and /api/mcp tool execution.
+ 3. .env.example and step-by-step instructions for configuring environment variables and deploying to Vercel.

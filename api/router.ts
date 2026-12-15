@@ -1,0 +1,571 @@
+import crypto from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { verifyFirebaseBearerToken } from '../server/firebaseAuth.ts';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createBearerToken,
+  createOAuthState,
+  createPkceAccessToken,
+  createPkceAuthCode,
+  deleteOAuthSession,
+  deleteUserVercelToken,
+  disconnectProviderSession,
+  getActivityEvents,
+  getAppUrl,
+  getEnvReadiness,
+  getOAuthSession,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  listBearerTokens,
+  recordActivityEvent,
+  renderOAuthCallbackHtml,
+  revokeBearerToken,
+  saveOAuthSession,
+  saveUserVercelToken,
+  sealOAuthSessionCookie,
+  verifyGithubPkceConnection,
+  verifyPkceAuthCode,
+  verifyS256Challenge,
+  verifyVercelClientIdConnection,
+} from '../server/oauthHelpers.ts';
+import { EXTERNAL_MCPS, PRIMARY_MCPS } from '../server/registry.ts';
+
+const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
+const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
+const GITHUB_SCOPE = 'read:user repo';
+
+interface VercelRequest extends IncomingMessage {
+  body?: unknown;
+  query?: Record<string, string | string[] | undefined>;
+}
+
+function sendJson(res: ServerResponse, status: number, data: unknown, extraHeaders?: Record<string, string>) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) res.setHeader(k, v);
+  }
+  res.end(JSON.stringify(data));
+}
+
+function sendHtml(res: ServerResponse, status: number, html: string) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.end(html);
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) out[key] = decodeURIComponent(val);
+  }
+  return out;
+}
+
+async function readRawBody(req: VercelRequest): Promise<string> {
+  if (typeof req.body === 'string') return req.body;
+  if (Buffer.isBuffer(req.body)) return req.body.toString('utf8');
+  if (req.body && typeof req.body === 'object') return JSON.stringify(req.body);
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8').trim();
+}
+
+async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>> {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    return req.body as Record<string, unknown>;
+  }
+  const raw = await readRawBody(req);
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+async function readFormOrJsonParams(req: VercelRequest): Promise<Record<string, string>> {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.body as Record<string, unknown>)) {
+      if (typeof v === 'string') out[k] = v;
+    }
+    return out;
+  }
+  const raw = await readRawBody(req);
+  if (!raw) return {};
+  const ct = String(req.headers['content-type'] || '');
+  if (ct.includes('application/json') || raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string') out[k] = v;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+  const out: Record<string, string> = {};
+  new URLSearchParams(raw).forEach((v, k) => {
+    out[k] = v;
+  });
+  return out;
+}
+
+function getBaseUrl(req: IncomingMessage): string {
+  const host = req.headers.host;
+  const proto = (req.headers['x-forwarded-proto'] as string) || 'https';
+  return host ? `${proto}://${host}` : getAppUrl();
+}
+
+export default async function handler(req: VercelRequest, res: ServerResponse) {
+  const parsed = new URL(req.url || '/', 'http://localhost');
+  const routeParam = parsed.searchParams.get('route');
+  const pathname = (routeParam ? `/${routeParam.replace(/^\/+/, '')}` : parsed.pathname).replace(/\/+$/, '') || '/';
+  const method = (req.method || 'GET').toUpperCase();
+  const baseUrl = getBaseUrl(req);
+  const cookies = parseCookies(req.headers.cookie);
+
+  if (method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.end();
+    return;
+  }
+
+  try {
+    // 1. RFC 9728 Protected Resource Metadata
+    if (pathname === '/.well-known/oauth-protected-resource' || pathname === '/api/oauth/protected-resource') {
+      sendJson(
+        res,
+        200,
+        {
+          resource: `${baseUrl}/api/mcp`,
+          authorization_servers: [baseUrl],
+          bearer_methods_supported: ['header'],
+          scopes_supported: ['mcp:tools', 'read:user', 'repo', 'vercel:deploy'],
+          resource_documentation: baseUrl,
+        },
+        { 'Access-Control-Allow-Origin': '*' },
+      );
+      return;
+    }
+
+    // 2. RFC 8414 Authorization Server Metadata
+    if (pathname === '/.well-known/oauth-authorization-server' || pathname === '/api/oauth/authorization-server') {
+      sendJson(
+        res,
+        200,
+        {
+          issuer: baseUrl,
+          authorization_endpoint: `${baseUrl}/oauth/authorize`,
+          token_endpoint: `${baseUrl}/api/oauth/token`,
+          registration_endpoint: `${baseUrl}/api/oauth/register`,
+          response_types_supported: ['code'],
+          grant_types_supported: ['authorization_code'],
+          code_challenge_methods_supported: ['S256'],
+          token_endpoint_auth_methods_supported: ['none'],
+          scopes_supported: ['mcp:tools', 'read:user', 'repo', 'vercel:deploy'],
+        },
+        { 'Access-Control-Allow-Origin': '*' },
+      );
+      return;
+    }
+
+    // 3. RFC 7591 Dynamic Client Registration
+    if (pathname === '/api/oauth/register' && method === 'POST') {
+      const body = await readJsonBody(req);
+      sendJson(
+        res,
+        201,
+        {
+          client_id: `cortex_dcr_${crypto.randomBytes(12).toString('hex')}`,
+          client_name: typeof body['client_name'] === 'string' ? body['client_name'] : 'MCP Client',
+          redirect_uris: Array.isArray(body['redirect_uris']) ? body['redirect_uris'] : [],
+          grant_types: ['authorization_code'],
+          response_types: ['code'],
+          token_endpoint_auth_method: 'none',
+          client_id_issued_at: Math.floor(Date.now() / 1000),
+        },
+        { 'Access-Control-Allow-Origin': '*' },
+      );
+      return;
+    }
+
+    // 4. OAuth 2.1 + PKCE Approve (from /oauth/authorize consent screen)
+    if (pathname === '/api/oauth/approve' && method === 'POST') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!firebaseUser) {
+        sendJson(res, 401, { error: 'Sign in with Google before authorizing an MCP client.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const clientId = typeof body['client_id'] === 'string' ? body['client_id'] : 'mcp-client';
+      const redirectUri = typeof body['redirect_uri'] === 'string' ? body['redirect_uri'] : '';
+      const codeChallenge = typeof body['code_challenge'] === 'string' ? body['code_challenge'] : '';
+      const state = typeof body['state'] === 'string' ? body['state'] : '';
+      const scopes = Array.isArray(body['scopes'])
+        ? (body['scopes'] as string[])
+        : ['mcp:tools', 'read:user', 'repo', 'vercel:deploy'];
+      if (!redirectUri || !codeChallenge) {
+        sendJson(res, 400, { error: 'Missing redirect_uri or code_challenge.' });
+        return;
+      }
+      const cookieSession = getOAuthSession(cookies[SESSION_COOKIE_NAME]);
+      const gh = verifyGithubPkceConnection();
+      const vc = verifyVercelClientIdConnection(undefined, firebaseUser.uid);
+      const githubLogin =
+        typeof body['github_login'] === 'string' && body['github_login'].trim()
+          ? body['github_login'].trim()
+          : cookieSession?.login || gh.account || null;
+      const vercelUsername =
+        typeof body['vercel_username'] === 'string' && body['vercel_username'].trim()
+          ? body['vercel_username'].trim()
+          : vc.account?.username || (vc.verified ? 'vercel-connected' : null);
+
+      const code = createPkceAuthCode({
+        clientId,
+        redirectUri,
+        codeChallenge,
+        scopes,
+        uid: firebaseUser.uid,
+        email: firebaseUser.email,
+        githubLogin,
+        vercelUsername,
+      });
+      const redirect = new URL(redirectUri);
+      redirect.searchParams.set('code', code);
+      if (state) redirect.searchParams.set('state', state);
+      sendJson(res, 200, { ok: true, redirect_url: redirect.toString() });
+      return;
+    }
+
+    // 5. OAuth 2.1 + PKCE Token Exchange
+    if (pathname === '/api/oauth/token' && method === 'POST') {
+      const params = await readFormOrJsonParams(req);
+      if (params['grant_type'] !== 'authorization_code') {
+        sendJson(res, 400, { error: 'unsupported_grant_type' }, { 'Access-Control-Allow-Origin': '*' });
+        return;
+      }
+      const code = params['code'] || '';
+      const codeVerifier = params['code_verifier'] || '';
+      const claims = verifyPkceAuthCode(code);
+      if (!claims) {
+        sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired authorization code.' }, { 'Access-Control-Allow-Origin': '*' });
+        return;
+      }
+      if (!verifyS256Challenge(codeVerifier, claims.codeChallenge)) {
+        sendJson(res, 400, { error: 'invalid_grant', error_description: 'PKCE S256 verification failed.' }, { 'Access-Control-Allow-Origin': '*' });
+        return;
+      }
+      const accessToken = createPkceAccessToken({
+        uid: claims.uid,
+        email: claims.email,
+        scopes: claims.scopes,
+        githubLogin: claims.githubLogin,
+        vercelUsername: claims.vercelUsername,
+      });
+      sendJson(
+        res,
+        200,
+        {
+          access_token: accessToken,
+          token_type: 'Bearer',
+          expires_in: 7 * 24 * 60 * 60,
+          scope: claims.scopes.join(' '),
+        },
+        { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' },
+      );
+      return;
+    }
+
+    // 6. GitHub PKCE OAuth Start
+    if (pathname === '/api/auth/url' && method === 'GET') {
+      const clientId = process.env['GITHUB_CLIENT_ID']?.trim();
+      if (!clientId) {
+        sendJson(res, 400, {
+          error: 'GITHUB_CLIENT_ID is not configured on the server.',
+          configured: false,
+          redirect_uri: getRedirectUri('/auth/callback'),
+        });
+        return;
+      }
+      const { state, nonce, codeChallenge } = createOAuthState('github', ['read:user', 'repo']);
+      res.setHeader(
+        'Set-Cookie',
+        `${STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`,
+      );
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: getRedirectUri('/auth/callback'),
+        response_type: 'code',
+        scope: GITHUB_SCOPE,
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+      });
+      sendJson(res, 200, { url: `${GITHUB_AUTHORIZE_URL}?${params.toString()}` });
+      return;
+    }
+
+    // 7. GitHub PKCE OAuth Callback
+    if (pathname === '/auth/callback' || pathname === '/api/auth/callback') {
+      const error = parsed.searchParams.get('error') ?? undefined;
+      const code = parsed.searchParams.get('code') ?? undefined;
+      const state = parsed.searchParams.get('state') ?? undefined;
+      const clearStateCookie = `${STATE_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
+
+      const pending = consumeOAuthState(state, cookies[STATE_COOKIE_NAME]);
+      if (error || !code || !pending) {
+        res.setHeader('Set-Cookie', clearStateCookie);
+        sendHtml(res, 400, renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth PKCE state'));
+        return;
+      }
+
+      const clientId = process.env['GITHUB_CLIENT_ID']?.trim() || '';
+      const clientSecret = process.env['GITHUB_CLIENT_SECRET']?.trim() || '';
+      if (!clientId || !clientSecret) {
+        res.setHeader('Set-Cookie', clearStateCookie);
+        sendHtml(res, 500, renderOAuthCallbackHtml(false, 'Missing GITHUB_CLIENT_ID or GITHUB_CLIENT_SECRET on Vercel.'));
+        return;
+      }
+
+      const tokenResp = await fetch(GITHUB_TOKEN_URL, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': 'Cortex-MCP-Gateway',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          code_verifier: pending.codeVerifier,
+          redirect_uri: getRedirectUri('/auth/callback'),
+        }),
+      });
+      const tokenData = (await tokenResp.json()) as {
+        access_token?: string;
+        scope?: string;
+        error?: string;
+        error_description?: string;
+      };
+      if (!tokenResp.ok || !tokenData.access_token) {
+        const detail = tokenData.error_description
+          ? `${tokenData.error || 'error'}: ${tokenData.error_description}`
+          : tokenData.error || `GitHub HTTP ${tokenResp.status}`;
+        res.setHeader('Set-Cookie', clearStateCookie);
+        sendHtml(res, 400, renderOAuthCallbackHtml(false, `GitHub token exchange failed — ${detail}`));
+        return;
+      }
+
+      let login = 'github-user';
+      try {
+        const userResp = await fetch('https://api.github.com/user', {
+          headers: {
+            Authorization: `Bearer ${tokenData.access_token}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'Cortex-MCP-Gateway',
+          },
+        });
+        if (userResp.ok) {
+          const u = (await userResp.json()) as { login?: string };
+          if (u.login) login = u.login;
+        }
+      } catch {
+        // Ignore profile lookup error
+      }
+
+      const finalScopes = tokenData.scope ? tokenData.scope.split(/[\s,]+/).filter(Boolean) : pending.scopes;
+      const sessionPayload = {
+        accessToken: tokenData.access_token,
+        provider: 'github' as const,
+        authMethod: 'pkce' as const,
+        scopes: finalScopes,
+        login,
+      };
+      saveOAuthSession(crypto.randomBytes(32).toString('hex'), sessionPayload);
+      const sealedCookie = sealOAuthSessionCookie(sessionPayload);
+
+      recordActivityEvent({
+        source: 'github-oauth',
+        tool: 'github.verify_pkce_connection',
+        status: 'ok',
+        summary: `GitHub PKCE OAuth verified for @${login}`,
+        durationMs: 180,
+      });
+
+      res.setHeader('Set-Cookie', [
+        clearStateCookie,
+        `${SESSION_COOKIE_NAME}=${encodeURIComponent(sealedCookie)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${7 * 24 * 60 * 60}`,
+      ]);
+      sendHtml(res, 200, renderOAuthCallbackHtml(true, undefined, { provider: 'github', login, scopes: finalScopes }));
+      return;
+    }
+
+    // 8. Auth Status & Logout
+    if (pathname === '/api/auth/status' && method === 'GET') {
+      const session = getOAuthSession(cookies[SESSION_COOKIE_NAME]);
+      const gh = verifyGithubPkceConnection();
+      sendJson(res, 200, { connected: Boolean(session) || gh.verified, github: gh });
+      return;
+    }
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin)) {
+        sendJson(res, 403, { error: 'Forbidden origin' });
+        return;
+      }
+      deleteOAuthSession(cookies[SESSION_COOKIE_NAME]);
+      res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // 9. Connections status & disconnect
+    if (pathname === '/api/connections' && method === 'GET') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const cookieSession = getOAuthSession(cookies[SESSION_COOKIE_NAME]);
+      const baseGh = verifyGithubPkceConnection();
+      const github =
+        !baseGh.verified && cookieSession?.provider === 'github'
+          ? {
+              connected: true,
+              verified: true,
+              auth_method: 'pkce',
+              pkce_verified: true,
+              scopes: cookieSession.scopes,
+              client_id_configured: Boolean(process.env['GITHUB_CLIENT_ID']?.trim()),
+              redirect_uri: getRedirectUri('/auth/callback'),
+              account: cookieSession.login || 'github-user',
+            }
+          : baseGh;
+      sendJson(res, 200, {
+        primary_mcps: PRIMARY_MCPS,
+        external_mcp_count: EXTERNAL_MCPS.length,
+        github,
+        vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
+      });
+      return;
+    }
+
+    if (pathname === '/api/connections/vercel/token') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!firebaseUser) {
+        sendJson(res, 401, { error: 'Sign in with Google first to manage your Vercel token.' });
+        return;
+      }
+      if (method === 'DELETE') {
+        deleteUserVercelToken(firebaseUser.uid);
+        sendJson(res, 200, { ok: true, vercel: verifyVercelClientIdConnection(undefined, firebaseUser.uid) });
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req);
+        const rawToken = typeof body['token'] === 'string' ? body['token'].trim() : '';
+        if (!rawToken || rawToken.length < 10) {
+          sendJson(res, 400, { error: 'Enter a valid Vercel personal access token.' });
+          return;
+        }
+        const userResp = await fetch('https://api.vercel.com/v2/user', {
+          headers: {
+            Authorization: `Bearer ${rawToken}`,
+            Accept: 'application/json',
+            'User-Agent': 'Cortex-MCP-Gateway',
+          },
+        });
+        if (!userResp.ok) {
+          sendJson(res, 400, { error: `Vercel rejected this token (HTTP ${userResp.status}).` });
+          return;
+        }
+        const payload = (await userResp.json()) as {
+          user?: { username?: string; email?: string; name?: string };
+        };
+        const profile = {
+          username: payload.user?.username ?? null,
+          email: payload.user?.email ?? null,
+          name: payload.user?.name ?? null,
+        };
+        saveUserVercelToken(firebaseUser.uid, rawToken, profile);
+        sendJson(res, 200, {
+          ok: true,
+          vercel: verifyVercelClientIdConnection(undefined, firebaseUser.uid),
+          account: profile,
+        });
+        return;
+      }
+    }
+
+    if (pathname === '/api/connections/disconnect' && method === 'POST') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const body = await readJsonBody(req);
+      const provider = typeof body['provider'] === 'string' ? body['provider'] : '';
+      if (provider === 'github') {
+        deleteOAuthSession(cookies[SESSION_COOKIE_NAME]);
+        res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`);
+      }
+      if (provider) disconnectProviderSession(provider, firebaseUser?.uid);
+      sendJson(res, 200, {
+        ok: true,
+        github: verifyGithubPkceConnection(),
+        vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
+      });
+      return;
+    }
+
+    // 10. Env readiness, Tokens, History
+    if (pathname === '/api/env/readiness' && method === 'GET') {
+      sendJson(res, 200, {
+        app_url: getAppUrl(),
+        redirect_uri: getRedirectUri('/auth/callback'),
+        variables: getEnvReadiness(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/tokens' && method === 'GET') {
+      sendJson(res, 200, { tokens: listBearerTokens() });
+      return;
+    }
+    if (pathname === '/api/tokens' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const label = typeof body['label'] === 'string' ? body['label'] : 'MCP Client';
+      const clientRaw = typeof body['client'] === 'string' ? body['client'] : 'Claude';
+      const allowedClients = ['Claude', 'Gemini', 'ChatGPT', 'Custom'] as const;
+      const client = allowedClients.includes(clientRaw as (typeof allowedClients)[number])
+        ? (clientRaw as (typeof allowedClients)[number])
+        : 'Custom';
+      const created = createBearerToken(label, client);
+      sendJson(res, 200, { plaintext: created.plaintext, meta: created.meta, tokens: listBearerTokens() });
+      return;
+    }
+    if (pathname.startsWith('/api/tokens/') && method === 'DELETE') {
+      const id = pathname.slice('/api/tokens/'.length).trim();
+      sendJson(res, 200, { ok: id ? revokeBearerToken(id) : false, tokens: listBearerTokens() });
+      return;
+    }
+
+    if (pathname === '/api/history' && method === 'GET') {
+      sendJson(res, 200, { events: getActivityEvents() });
+      return;
+    }
+
+    sendJson(res, 404, { error: `Unknown route: ${method} ${pathname}` });
+  } catch (err) {
+    sendJson(res, 500, { error: err instanceof Error ? err.message : 'Unexpected server error' });
+  }
+}

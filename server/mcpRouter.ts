@@ -376,6 +376,9 @@ export async function executeMcpToolCall(
 
       if (accessToken) {
         try {
+          const tokenSource = ctx.pkceClaims?.githubToken ? 'pkce_session' : 'server_env';
+          const tokenHint =
+            accessToken.length > 8 ? `${accessToken.slice(0, 4)}••••${accessToken.slice(-4)}` : '••••';
           const url = owner
             ? `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=${limit}&sort=updated`
             : `https://api.github.com/user/repos?per_page=${limit}&sort=updated`;
@@ -384,6 +387,7 @@ export async function executeMcpToolCall(
               Authorization: `Bearer ${accessToken}`,
               Accept: 'application/vnd.github+json',
               'X-GitHub-Api-Version': '2022-11-28',
+              'User-Agent': 'Cortex-MCP-Gateway',
             },
           });
           if (resp.ok) {
@@ -400,6 +404,7 @@ export async function executeMcpToolCall(
               {
                 live: true,
                 auth_method: gh.verified ? 'pkce' : 'github_token',
+                token_source: tokenSource,
                 pkce_verified: gh.verified,
                 count: repos.length,
                 repositories: repos.map((r) => ({
@@ -415,9 +420,79 @@ export async function executeMcpToolCall(
             );
           }
           const errText = await resp.text();
+          if (resp.status === 401) {
+            const reauthUrl = `${getAppUrl().replace(/\/+$/, '')}/oauth/authorize`;
+            // If querying a specific public owner, fall back transparently while still flagging token expiry
+            if (owner) {
+              const pubResp = await fetch(url, {
+                headers: {
+                  Accept: 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'User-Agent': 'Cortex-MCP-Gateway',
+                },
+              });
+              if (pubResp.ok) {
+                const pubRepos = (await pubResp.json()) as Array<{
+                  id: number;
+                  full_name: string;
+                  private: boolean;
+                  html_url: string;
+                  default_branch: string;
+                  updated_at: string;
+                }>;
+                return finish(
+                  true,
+                  {
+                    live: true,
+                    auth_method: 'public_fallback',
+                    token_expired: true,
+                    token_source: tokenSource,
+                    token_hint: tokenHint,
+                    reauth_required: true,
+                    reauth_url: reauthUrl,
+                    warning:
+                      'Your attached GitHub OAuth token returned 401 (expired or revoked). Returned public repositories only — reconnect GitHub in the Authorization Center and re-approve your MCP client to restore private/write access.',
+                    count: pubRepos.length,
+                    repositories: pubRepos.map((r) => ({
+                      id: r.id,
+                      full_name: r.full_name,
+                      private: r.private,
+                      html_url: r.html_url,
+                      default_branch: r.default_branch,
+                      updated_at: r.updated_at,
+                    })),
+                  },
+                  `GitHub token expired (401); returned ${pubRepos.length} public repo(s) for ${owner}`,
+                  'warning',
+                );
+              }
+            }
+            return finish(
+              false,
+              {
+                live: false,
+                code: 'GITHUB_TOKEN_EXPIRED',
+                status: 401,
+                token_expired: true,
+                token_source: tokenSource,
+                token_hint: tokenHint,
+                reauth_required: true,
+                reauth_url: reauthUrl,
+                error:
+                  'GitHub rejected the attached OAuth token with HTTP 401 (expired or revoked). Reconnect GitHub in the Authorization Center and re-approve your MCP client to refresh the encrypted token.',
+                details: errText.slice(0, 300),
+              },
+              'GitHub API returned 401 — token expired/revoked, reconnect required',
+              'warning',
+            );
+          }
           return finish(
             false,
-            { error: `GitHub API returned ${resp.status}`, details: errText.slice(0, 300) },
+            {
+              error: `GitHub API returned ${resp.status}`,
+              token_source: tokenSource,
+              details: errText.slice(0, 300),
+            },
             `GitHub API error (${resp.status})`,
           );
         } catch (err) {

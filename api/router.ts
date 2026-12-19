@@ -41,21 +41,20 @@ import {
 } from '../server/githubAuth.ts';
 import { EXTERNAL_MCPS, PRIMARY_MCPS } from '../server/registry.ts';
 import {
-  addCustomMcp,
   createDisposableProject,
   deleteDisposableProject,
   getDisposableProject,
   isProjectRevoked,
-  isValidHttpUrl,
-  listCustomMcps,
+  listCatalogProviderSecrets,
   listDisposableProjects,
-  removeCustomMcp,
   revokeDisposableProject,
-  sanitizeCustomMcp,
   searchDisposableProjects,
   upsertDisposableProject,
-  type CustomMcpAuthMode,
 } from '../server/cortexStore.ts';
+import {
+  handleCustomMcpOAuthCallback,
+  handleCustomMcpRoute,
+} from '../server/customMcpRoutes.ts';
 import {
   firestoreCreateUserProject,
   firestoreDeleteUserProject,
@@ -179,7 +178,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   if (method === 'OPTIONS') {
     res.statusCode = 204;
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Google-Access-Token');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.end();
     return;
@@ -472,6 +471,27 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       const error = parsed.searchParams.get('error') ?? undefined;
       const code = parsed.searchParams.get('code') ?? undefined;
       const state = parsed.searchParams.get('state') ?? undefined;
+      if (state && state.startsWith('cmcp1.')) {
+        const clearCustomCookie = `${STATE_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Path=/auth/callback; Max-Age=0`;
+        const outcome = await handleCustomMcpOAuthCallback({
+          state,
+          code,
+          error,
+          cookieNonce: cookies[STATE_COOKIE_NAME],
+        });
+        res.setHeader('Set-Cookie', clearCustomCookie);
+        sendHtml(
+          res,
+          outcome.ok ? 200 : 400,
+          renderOAuthCallbackHtml(
+            outcome.ok,
+            outcome.error,
+            outcome.ok ? { provider: outcome.mcpName || 'custom-mcp', login: outcome.mcpName } : undefined,
+          ),
+        );
+        return;
+      }
+
       const clearStateCookie = `${STATE_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
 
       const pending = consumeOAuthState(state, cookies[STATE_COOKIE_NAME]);
@@ -696,6 +716,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           external_mcp_count: EXTERNAL_MCPS.length,
           github,
           vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
+          catalog_secrets: listCatalogProviderSecrets(firebaseUser?.uid ?? null),
         },
         headers,
       );
@@ -823,48 +844,22 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       return;
     }
 
-    // 11. Custom MCP servers (none / bearer / oauth / pkce)
-    if (pathname === '/api/custom-mcps' && method === 'GET') {
+    // 11. Custom MCP servers (auto-detect / none / bearer / oauth / pkce + DCR) & catalog provider keys
+    if (pathname.startsWith('/api/custom-mcps') || pathname.startsWith('/api/connections/providers')) {
       const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
-      sendJson(res, 200, { custom_mcps: listCustomMcps(firebaseUser?.uid ?? null) });
-      return;
-    }
-    if (pathname === '/api/custom-mcps' && method === 'POST') {
-      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
-      const body = await readJsonBody(req);
-      const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
-      const url = typeof body['url'] === 'string' ? body['url'].trim() : '';
-      const rawMode = typeof body['authMode'] === 'string' ? body['authMode'].trim() : 'none';
-      const allowedModes: CustomMcpAuthMode[] = ['none', 'bearer', 'oauth', 'pkce'];
-      const authMode: CustomMcpAuthMode = allowedModes.includes(rawMode as CustomMcpAuthMode)
-        ? (rawMode as CustomMcpAuthMode)
-        : 'none';
-      const bearerToken =
-        typeof body['bearerToken'] === 'string' ? body['bearerToken'].trim() : '';
-      const description =
-        typeof body['description'] === 'string' ? body['description'].trim() : '';
-      if (!name || !url || !isValidHttpUrl(url)) {
-        sendJson(res, 400, { error: 'Valid name and http(s) URL are required.' });
+      const body = method === 'GET' || method === 'DELETE' ? {} : await readJsonBody(req);
+      const cmcp = await handleCustomMcpRoute({
+        pathname,
+        method,
+        body,
+        firebaseUser,
+        baseUrl,
+      });
+      if (cmcp.handled) {
+        const extraHeaders = cmcp.setCookie ? { 'Set-Cookie': cmcp.setCookie } : undefined;
+        sendJson(res, cmcp.status, cmcp.data ?? {}, extraHeaders);
         return;
       }
-      const created = addCustomMcp({
-        ownerUid: firebaseUser?.uid ?? null,
-        name,
-        url,
-        authMode,
-        bearerToken: bearerToken || undefined,
-        description,
-        source: 'app',
-      });
-      sendJson(res, 201, { ok: true, custom_mcp: sanitizeCustomMcp(created) });
-      return;
-    }
-    if (pathname.startsWith('/api/custom-mcps/') && method === 'DELETE') {
-      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
-      const id = pathname.slice('/api/custom-mcps/'.length).trim();
-      const removed = id ? removeCustomMcp(id, firebaseUser?.uid ?? null) : false;
-      sendJson(res, removed ? 200 : 404, { ok: removed, id });
-      return;
     }
 
     // 12. Timed disposable projects (5 min to 30 days max) — synced with Firestore REST

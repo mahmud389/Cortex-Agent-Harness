@@ -38,11 +38,16 @@ import {
   deleteDisposableProject,
   getDisposableProject,
   isProjectRevoked,
+  listCatalogProviderSecrets,
   listDisposableProjects,
   revokeDisposableProject,
   searchDisposableProjects,
   upsertDisposableProject,
 } from './server/cortexStore.ts';
+import {
+  handleCustomMcpOAuthCallback,
+  handleCustomMcpRoute,
+} from './server/customMcpRoutes.ts';
 import {
   firestoreCreateUserProject,
   firestoreDeleteUserProject,
@@ -95,6 +100,10 @@ app.get('/api/mcp', async (req, res) => {
   const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
   const cookieSessionId = (req.cookies?.[SESSION_COOKIE_NAME] as string | undefined) ?? null;
+  const googleAccessToken =
+    typeof req.headers['x-google-access-token'] === 'string'
+      ? req.headers['x-google-access-token'].trim() || null
+      : null;
   const status = await executeMcpToolCall('cortex.get_platform_status', {}, {
     source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'http-get',
     firebaseUser,
@@ -102,6 +111,7 @@ app.get('/api/mcp', async (req, res) => {
     cookieSessionId,
     baseUrl: getRequestBaseUrl(req),
     firebaseIdToken: firebaseUser ? extractRawBearer(req.headers.authorization) : null,
+    googleAccessToken,
   });
   res.json(status.data);
 });
@@ -110,6 +120,10 @@ app.post('/api/mcp', async (req, res) => {
   const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
   const cookieSessionId = (req.cookies?.[SESSION_COOKIE_NAME] as string | undefined) ?? null;
+  const googleAccessToken =
+    typeof req.headers['x-google-access-token'] === 'string'
+      ? req.headers['x-google-access-token'].trim() || null
+      : null;
   const result = await handleJsonRpcMessage(req.body || {}, {
     source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'cortex-ui',
     firebaseUser,
@@ -117,6 +131,7 @@ app.post('/api/mcp', async (req, res) => {
     cookieSessionId,
     baseUrl: getRequestBaseUrl(req),
     firebaseIdToken: firebaseUser ? extractRawBearer(req.headers.authorization) : null,
+    googleAccessToken,
   });
   res.json(result);
 });
@@ -138,6 +153,7 @@ app.get('/api/connections', async (req, res) => {
     external_mcp_count: EXTERNAL_MCPS.length,
     github: verifyGithubPkceConnection(),
     vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
+    catalog_secrets: listCatalogProviderSecrets(firebaseUser?.uid ?? null),
   });
 });
 
@@ -271,6 +287,32 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
   const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
   const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+  if (state && state.startsWith('cmcp1.')) {
+    res.clearCookie(STATE_COOKIE_NAME, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      path: '/auth/callback',
+    });
+    const outcome = await handleCustomMcpOAuthCallback({
+      state,
+      code,
+      error,
+      cookieNonce: stateNonce,
+    });
+    res
+      .status(outcome.ok ? 200 : 400)
+      .type('html')
+      .send(
+        renderOAuthCallbackHtml(
+          outcome.ok,
+          outcome.error,
+          outcome.ok ? { provider: outcome.mcpName || 'custom-mcp', login: outcome.mcpName } : undefined,
+        ),
+      );
+    return;
+  }
 
   res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
 
@@ -678,6 +720,31 @@ app.delete('/api/projects/:id', async (req, res) => {
     deleted_memory: deletedMem,
     deleted_firestore: deletedFs,
   });
+});
+
+// Custom MCP & catalog provider key routes (shared handler with api/router.ts)
+app.all(/^\/api\/(?:custom-mcps|connections\/providers)(?:\/.*)?$/, async (req, res) => {
+  try {
+    const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const parsed = new URL(req.originalUrl || req.url, 'http://localhost');
+    const body =
+      req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const cmcp = await handleCustomMcpRoute({
+      pathname: parsed.pathname.replace(/\/+$/, ''),
+      method: req.method.toUpperCase(),
+      body,
+      firebaseUser,
+      baseUrl: getRequestBaseUrl(req),
+    });
+    if (cmcp.setCookie) {
+      res.setHeader('Set-Cookie', cmcp.setCookie);
+    }
+    res.status(cmcp.status).json(cmcp.data ?? {});
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected custom MCP error' });
+  }
 });
 
 // Cortex Sandbox Studio routes (shared handler with api/router.ts)

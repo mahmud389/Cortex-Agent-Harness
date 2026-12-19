@@ -5,13 +5,25 @@ export interface ExternalMcpDefinition {
   category:
     | 'Apps & Hosting'
     | 'Code & Deploy'
+    | 'Google & Cloud'
     | 'Workspace Core'
     | 'Data & Edge'
     | 'Team & Planning'
     | 'Reasoning & Web'
     | 'Testing & Browser'
-    | 'Research & Docs';
-  authMode: 'pkce' | 'client_id' | 'bearer_token' | 'workspace_session';
+    | 'Research & Docs'
+    | 'Custom MCP';
+  authMode:
+    | 'pkce'
+    | 'client_id'
+    | 'bearer_token'
+    | 'workspace_session'
+    | 'google_workspace'
+    | 'firebase_auth'
+    | 'custom_pkce'
+    | 'custom_oauth'
+    | 'custom_bearer'
+    | 'custom_none';
   isPrimary: boolean;
   description: string;
   namespace: string;
@@ -79,10 +91,46 @@ export const EXTERNAL_MCPS: ExternalMcpDefinition[] = [
     envVarKey: 'VERCEL_CLIENT_ID',
   },
   {
+    id: 'google_gmail',
+    name: 'Gmail',
+    shortName: 'Gmail',
+    category: 'Google & Cloud',
+    authMode: 'google_workspace',
+    isPrimary: false,
+    description:
+      'Search and read Gmail messages and labels with read-only Google Workspace permission.',
+    namespace: 'gmail.*',
+    sampleTools: ['gmail_list_messages', 'gmail_get_message', 'gmail_list_labels'],
+  },
+  {
+    id: 'google_drive',
+    name: 'Google Drive',
+    shortName: 'Google Drive',
+    category: 'Google & Cloud',
+    authMode: 'google_workspace',
+    isPrimary: false,
+    description:
+      'Browse, search, and inspect Google Drive file metadata with read-only Google Workspace permission.',
+    namespace: 'drive.*',
+    sampleTools: ['drive_list_files', 'drive_search_files', 'drive_get_file_metadata'],
+  },
+  {
+    id: 'firebase',
+    name: 'Firebase Firestore & Auth',
+    shortName: 'Firebase',
+    category: 'Google & Cloud',
+    authMode: 'firebase_auth',
+    isPrimary: false,
+    description:
+      'Inspect Firestore schema, query your saved collections, and sync disposable projects via Firebase Auth.',
+    namespace: 'firebase.*',
+    sampleTools: ['inspect_database_schema', 'cortex.query_firebase_collections', 'cortex.list_projects'],
+  },
+  {
     id: 'google_tools',
     name: 'Google Tools',
     shortName: 'Google Tools',
-    category: 'Research & Docs',
+    category: 'Google & Cloud',
     authMode: 'workspace_session',
     isPrimary: false,
     description:
@@ -433,19 +481,37 @@ export const GATEWAY_TOOL_DEFINITIONS: GatewayToolDefinition[] = [
     },
   },
   {
+    name: 'cortex.probe_custom_mcp',
+    description:
+      'Auto-detects authentication type (No Auth, Bearer, OAuth 2.0, or OAuth 2.1 + PKCE with Dynamic Client Registration) for any remote MCP URL or domain.',
+    module: 'gateway_auth',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: { type: 'string', description: 'Domain or URL (https:// is added automatically if omitted)' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'cortex.add_custom_mcp',
     description:
-      'Registers a custom MCP server using Bearer token authentication (saved on Cortex).',
+      'Registers a custom remote MCP server, auto-detects its auth method (None/Bearer/OAuth/PKCE), and syncs its tools into Cortex.',
     module: 'gateway_auth',
     permission: 'manage_integrations',
     mutating: true,
     requiresApproval: false,
     inputSchema: {
       type: 'object',
-      required: ['name', 'url'],
+      required: ['url'],
       properties: {
         name: { type: 'string' },
-        url: { type: 'string' },
+        url: { type: 'string', description: 'Domain or URL (https:// is added automatically if omitted)' },
+        auth_mode: { type: 'string', description: 'Optional override: auto, none, bearer, oauth, or pkce' },
         bearer_token: { type: 'string', description: 'Optional Bearer token for authenticated MCP calls' },
         description: { type: 'string' },
       },
@@ -747,6 +813,95 @@ export const GATEWAY_TOOL_DEFINITIONS: GatewayToolDefinition[] = [
         ttl_minutes: { type: 'number' },
       },
       additionalProperties: true,
+    },
+  },
+  {
+    name: 'gmail_list_messages',
+    description: 'Lists or searches Gmail messages (read-only) using the signed-in Google Workspace access token.',
+    module: 'google_workspace',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional Gmail search query (e.g. from:github is:unread)' },
+        max_results: { type: 'number', default: 15 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'gmail_get_message',
+    description: 'Reads metadata and snippet for a single Gmail message (read-only).',
+    module: 'google_workspace',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      required: ['message_id'],
+      properties: {
+        message_id: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'gmail_list_labels',
+    description: 'Lists Gmail labels for the connected Google account (read-only).',
+    module: 'google_workspace',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'drive_list_files',
+    description: 'Lists files in Google Drive (read-only) using the signed-in Google Workspace access token.',
+    module: 'google_workspace',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page_size: { type: 'number', default: 20 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'drive_search_files',
+    description: 'Searches Google Drive files by name or query (read-only).',
+    module: 'google_workspace',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string' },
+        page_size: { type: 'number', default: 20 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'drive_get_file_metadata',
+    description: 'Gets metadata for a specific Google Drive file (read-only).',
+    module: 'google_workspace',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      required: ['file_id'],
+      properties: {
+        file_id: { type: 'string' },
+      },
+      additionalProperties: false,
     },
   },
   {

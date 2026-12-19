@@ -7,6 +7,16 @@ export interface JsonRpcResponse<T = unknown> {
   error?: { code: number; message: string };
 }
 
+let inMemoryGoogleAccessToken: string | null = null;
+
+export function setGoogleWorkspaceTokenMemory(token: string | null) {
+  inMemoryGoogleAccessToken = token;
+}
+
+export function getGoogleWorkspaceTokenMemory(): string | null {
+  return inMemoryGoogleAccessToken;
+}
+
 async function getHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const currentUser = auth.currentUser;
@@ -19,6 +29,9 @@ async function getHeaders(): Promise<Record<string, string>> {
     } catch {
       // Proceed without Authorization header if token refresh fails
     }
+  }
+  if (inMemoryGoogleAccessToken) {
+    headers['X-Google-Access-Token'] = inMemoryGoogleAccessToken;
   }
   return headers;
 }

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
   ExternalLink,
@@ -14,11 +16,13 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import { McpIcon } from './McpIcon';
 import type {
   AppView,
   BearerTokenMeta,
+  CatalogProviderSecretMeta,
   CustomMcpServer,
   DisposableProject,
   EnvReadinessVar,
@@ -27,7 +31,7 @@ import type {
   SavedAppItem,
   VercelConnectionStatus,
 } from '../types/cortex';
-import { callMcpTool } from '../lib/mcpClient';
+import { callMcpTool, isTrustedOAuthOrigin } from '../lib/mcpClient';
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import {
   deleteConnectionRecord,
@@ -48,6 +52,7 @@ interface McpHubViewProps {
   disposableProjects: DisposableProject[];
   github: GithubConnectionStatus | null;
   vercel: VercelConnectionStatus | null;
+  catalogSecrets: Record<string, CatalogProviderSecretMeta>;
   envVars: EnvReadinessVar[];
   tokens: BearerTokenMeta[];
   savedApps: SavedAppItem[];
@@ -63,12 +68,28 @@ interface McpHubViewProps {
 const INPUT_CLASS =
   'h-9 px-3 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs text-black dark:text-white placeholder:text-neutral-500 focus:outline-none focus:border-black dark:focus:border-neutral-500 transition-colors';
 
+interface ProbeResultUI {
+  ok: boolean;
+  normalizedUrl: string;
+  reachable: boolean;
+  httpStatus: number | null;
+  authMode: 'none' | 'bearer' | 'oauth' | 'pkce';
+  nameGuess: string;
+  supportsDcr: boolean;
+  supportsPkceS256: boolean;
+  scopesSupported: string[];
+  initialTools?: Array<{ name: string; description: string }>;
+  note: string;
+  error?: string;
+}
+
 export function McpHubView({
   mcps,
   customMcps,
   disposableProjects,
   github,
   vercel,
+  catalogSecrets,
   envVars,
   tokens,
   savedApps,
@@ -80,7 +101,15 @@ export function McpHubView({
   userEmail,
   totalTools,
 }: McpHubViewProps) {
-  const { user, getFreshIdToken } = useFirebaseAuth();
+  const {
+    user,
+    getFreshIdToken,
+    workspaceAccessToken,
+    workspaceConnecting,
+    workspaceError,
+    connectGoogleWorkspace,
+    disconnectGoogleWorkspace,
+  } = useFirebaseAuth();
   const [selectedMcp, setSelectedMcp] = useState<string | null>(null);
   const [configTab, setConfigTab] = useState<'CLAUDE' | 'GEMINI' | 'GPT'>('CLAUDE');
   const [tokenLabel, setTokenLabel] = useState('');
@@ -93,9 +122,22 @@ export function McpHubView({
   const [savingVercel, setSavingVercel] = useState(false);
   const [customMcpName, setCustomMcpName] = useState('');
   const [customMcpUrl, setCustomMcpUrl] = useState('');
-  const [customMcpAuth, setCustomMcpAuth] = useState<'none' | 'bearer' | 'oauth' | 'pkce'>('bearer');
+  const [customMcpAuth, setCustomMcpAuth] = useState<'auto' | 'none' | 'bearer' | 'oauth' | 'pkce'>('auto');
   const [customMcpToken, setCustomMcpToken] = useState('');
   const [customMcpMsg, setCustomMcpMsg] = useState<string | null>(null);
+  const [probingCustom, setProbingCustom] = useState(false);
+  const [addingCustom, setAddingCustom] = useState(false);
+  const [probePreview, setProbePreview] = useState<ProbeResultUI | null>(null);
+  const [expandedCustomTools, setExpandedCustomTools] = useState<Record<string, boolean>>({});
+  const [customBusyId, setCustomBusyId] = useState<string | null>(null);
+  const [customClientIdFormId, setCustomClientIdFormId] = useState<string | null>(null);
+  const [customClientIdInput, setCustomClientIdInput] = useState('');
+  const [customClientSecretInput, setCustomClientSecretInput] = useState('');
+  const [customBearerFormId, setCustomBearerFormId] = useState<string | null>(null);
+  const [customBearerInput, setCustomBearerInput] = useState('');
+  const [catalogKeyInput, setCatalogKeyInput] = useState('');
+  const [catalogBusy, setCatalogBusy] = useState(false);
+  const [catalogTestResult, setCatalogTestResult] = useState<{ mcpId: string; text: string; isError?: boolean } | null>(null);
   const [newProjName, setNewProjName] = useState('');
   const [newProjTtl, setNewProjTtl] = useState(60);
   const [newProjMsg, setNewProjMsg] = useState<string | null>(null);
@@ -105,45 +147,321 @@ export function McpHubView({
 
   const endpointUrl = `${window.location.origin}/api/mcp`;
 
-  const handleAddCustomMcp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customMcpName.trim() || !customMcpUrl.trim()) return;
-    setCustomMcpMsg(null);
+  const getAuthHeaders = async (json = true): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = {};
+    if (json) headers['Content-Type'] = 'application/json';
     const fbToken = await getFreshIdToken();
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
-    const resp = await fetch('/api/custom-mcps', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        name: customMcpName.trim(),
-        url: customMcpUrl.trim(),
-        authMode: customMcpAuth,
-        bearerToken: customMcpAuth === 'bearer' ? customMcpToken.trim() : undefined,
-      }),
-    });
-    const data = (await resp.json()) as { ok?: boolean; error?: string; custom_mcp?: CustomMcpServer };
-    if (!resp.ok || !data.custom_mcp) {
-      setCustomMcpMsg(data.error || 'Could not add custom MCP server.');
+    return headers;
+  };
+
+  const handleProbeCustomMcp = async () => {
+    if (!customMcpUrl.trim()) {
+      setCustomMcpMsg('Paste an MCP domain or URL first (e.g. mcp.higgsfield.ai/mcp).');
       return;
     }
-    if (user) {
-      void saveUserCustomMcp(user.uid, data.custom_mcp);
+    setProbingCustom(true);
+    setCustomMcpMsg(null);
+    setProbePreview(null);
+    try {
+      const headers = await getAuthHeaders(true);
+      const resp = await fetch('/api/custom-mcps/probe', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ url: customMcpUrl.trim() }),
+      });
+      const data = (await resp.json()) as ProbeResultUI;
+      setProbePreview(data);
+      if (data.nameGuess && !customMcpName.trim()) setCustomMcpName(data.nameGuess);
+      if (data.authMode) setCustomMcpAuth(data.authMode);
+      if (data.error && !data.reachable && !data.ok) {
+        setCustomMcpMsg(data.error);
+      }
+    } catch (err) {
+      setCustomMcpMsg(err instanceof Error ? err.message : 'Auto-detect failed.');
+    } finally {
+      setProbingCustom(false);
     }
-    setCustomMcpName('');
-    setCustomMcpUrl('');
-    setCustomMcpToken('');
-    setCustomMcpMsg(`Added "${data.custom_mcp.name}" (${data.custom_mcp.authMode}).`);
-    onRefresh();
+  };
+
+  const handleAddCustomMcp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customMcpUrl.trim()) {
+      setCustomMcpMsg('Paste an MCP link or domain (no https:// required).');
+      return;
+    }
+    setAddingCustom(true);
+    setCustomMcpMsg(null);
+    try {
+      const headers = await getAuthHeaders(true);
+      const resp = await fetch('/api/custom-mcps', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: customMcpName.trim() || undefined,
+          url: customMcpUrl.trim(),
+          authMode: customMcpAuth,
+          autoDetect: true,
+          bearerToken: customMcpAuth === 'bearer' ? customMcpToken.trim() : undefined,
+        }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; error?: string; custom_mcp?: CustomMcpServer };
+      if (!resp.ok || !data.custom_mcp) {
+        setCustomMcpMsg(data.error || 'Could not add custom MCP server.');
+        return;
+      }
+      if (user) {
+        void saveUserCustomMcp(user.uid, data.custom_mcp);
+      }
+      setCustomMcpName('');
+      setCustomMcpUrl('');
+      setCustomMcpToken('');
+      setCustomMcpAuth('auto');
+      setProbePreview(null);
+      const m = data.custom_mcp;
+      const statusText =
+        m.status === 'connected'
+          ? `Connected · ${m.toolCount ?? 0} tool(s) exposed as custom.${m.slug}.*`
+          : m.authMode === 'pkce' || m.authMode === 'oauth'
+            ? 'Detected OAuth/PKCE — click "Sign In" on the card below to authorize and discover tools.'
+            : 'Added — click "Set Token" to authenticate and discover tools.';
+      setCustomMcpMsg(`Added "${m.name}" (${m.authMode}). ${statusText}`);
+      onRefresh();
+    } catch (err) {
+      setCustomMcpMsg(err instanceof Error ? err.message : 'Network error adding custom MCP.');
+    } finally {
+      setAddingCustom(false);
+    }
+  };
+
+  const handleStartCustomOAuth = async (
+    mcp: CustomMcpServer,
+    override?: { clientId?: string; clientSecret?: string },
+  ) => {
+    setCustomBusyId(mcp.id);
+    setCustomMcpMsg(null);
+    try {
+      const headers = await getAuthHeaders(true);
+      const resp = await fetch(`/api/custom-mcps/${encodeURIComponent(mcp.id)}/auth/url`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({
+          clientId: override?.clientId?.trim() || undefined,
+          clientSecret: override?.clientSecret?.trim() || undefined,
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        url?: string;
+        error?: string;
+        needsClientId?: boolean;
+        redirectUri?: string;
+      };
+      if (!resp.ok || !data.url) {
+        if (data.needsClientId) {
+          setCustomClientIdFormId(mcp.id);
+          setCustomMcpMsg(
+            `${data.error || 'OAuth Client ID required.'} Callback URL: ${data.redirectUri || `${window.location.origin}/auth/callback`}`,
+          );
+        } else {
+          setCustomMcpMsg(data.error || 'Could not start OAuth sign-in.');
+        }
+        return;
+      }
+
+      const popup = window.open(
+        data.url,
+        `cortex_cmcp_oauth_${mcp.id}`,
+        'width=560,height=720,menubar=no,toolbar=no',
+      );
+      if (!popup) {
+        setCustomMcpMsg('Popup was blocked by your browser. Allow popups for this site and click Sign In again.');
+        return;
+      }
+
+      setCustomMcpMsg(`Waiting for authorization in popup for "${mcp.name}"...`);
+
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          window.removeEventListener('message', onMsg);
+          window.clearInterval(poll);
+          resolve();
+        };
+        const onMsg = (event: MessageEvent) => {
+          if (!isTrustedOAuthOrigin(event.origin)) return;
+          const payload = event.data as { type?: string; ok?: boolean; error?: string } | null;
+          if (!payload || payload.type !== 'OAUTH_AUTH_RESULT') return;
+          if (payload.ok) {
+            setCustomClientIdFormId(null);
+            setCustomClientIdInput('');
+            setCustomClientSecretInput('');
+            setCustomMcpMsg(`Authorized "${mcp.name}" and synced its tools.`);
+          } else {
+            setCustomMcpMsg(payload.error || `Authorization failed for "${mcp.name}".`);
+          }
+          onRefresh();
+          finish();
+        };
+        const poll = window.setInterval(() => {
+          if (popup.closed) {
+            onRefresh();
+            finish();
+          }
+        }, 500);
+        window.addEventListener('message', onMsg);
+      });
+    } catch (err) {
+      setCustomMcpMsg(err instanceof Error ? err.message : 'OAuth sign-in failed.');
+    } finally {
+      setCustomBusyId(null);
+    }
+  };
+
+  const handleSaveCustomBearer = async (mcpId: string, token: string) => {
+    const clean = token.trim();
+    if (!clean) return;
+    setCustomBusyId(mcpId);
+    setCustomMcpMsg(null);
+    try {
+      const headers = await getAuthHeaders(true);
+      const resp = await fetch(`/api/custom-mcps/${encodeURIComponent(mcpId)}/token`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ token: clean }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; error?: string; custom_mcp?: CustomMcpServer };
+      setCustomBearerFormId(null);
+      setCustomBearerInput('');
+      if (data.ok && data.custom_mcp) {
+        setCustomMcpMsg(
+          `Connected "${data.custom_mcp.name}" — exposed ${data.custom_mcp.toolCount ?? 0} tool(s).`,
+        );
+      } else {
+        setCustomMcpMsg(data.error || 'Token saved, but server rejected connection.');
+      }
+      onRefresh();
+    } finally {
+      setCustomBusyId(null);
+    }
+  };
+
+  const handleSyncCustomMcp = async (mcp: CustomMcpServer) => {
+    setCustomBusyId(mcp.id);
+    setCustomMcpMsg(null);
+    try {
+      const headers = await getAuthHeaders(true);
+      const resp = await fetch(`/api/custom-mcps/${encodeURIComponent(mcp.id)}/sync`, {
+        method: 'POST',
+        headers,
+      });
+      const data = (await resp.json()) as { ok?: boolean; toolCount?: number; error?: string };
+      setCustomMcpMsg(
+        data.ok
+          ? `Synced "${mcp.name}" — ${data.toolCount ?? 0} tool(s) available as custom.${mcp.slug}.*`
+          : data.error || `Sync failed for "${mcp.name}".`,
+      );
+      onRefresh();
+    } finally {
+      setCustomBusyId(null);
+    }
   };
 
   const handleRemoveCustomMcp = async (id: string) => {
-    const fbToken = await getFreshIdToken();
-    const headers: Record<string, string> = {};
-    if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
+    const headers = await getAuthHeaders(false);
     await fetch(`/api/custom-mcps/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
     if (user) void deleteUserCustomMcp(user.uid, id);
+    if (selectedMcp === `custom:${id}`) setSelectedMcp(null);
     onRefresh();
+  };
+
+  const handleSaveCatalogProviderKey = async (providerId: string) => {
+    if (!catalogKeyInput.trim()) return;
+    setCatalogBusy(true);
+    setCatalogTestResult(null);
+    try {
+      const headers = await getAuthHeaders(true);
+      const resp = await fetch(`/api/connections/providers/${encodeURIComponent(providerId)}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ token: catalogKeyInput.trim() }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; error?: string };
+      if (!resp.ok || !data.ok) {
+        setCatalogTestResult({ mcpId: providerId, text: data.error || 'Could not save key.', isError: true });
+        return;
+      }
+      setCatalogKeyInput('');
+      setCatalogTestResult({ mcpId: providerId, text: 'Credential saved for this server session.' });
+      onRefresh();
+    } finally {
+      setCatalogBusy(false);
+    }
+  };
+
+  const handleDeleteCatalogProviderKey = async (providerId: string) => {
+    setCatalogBusy(true);
+    try {
+      const headers = await getAuthHeaders(false);
+      await fetch(`/api/connections/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE', headers });
+      setCatalogTestResult({ mcpId: providerId, text: 'Disconnected.' });
+      onRefresh();
+    } finally {
+      setCatalogBusy(false);
+    }
+  };
+
+  const handleTestGoogleTool = async (mcpId: string, toolName: string) => {
+    setCatalogBusy(true);
+    setCatalogTestResult(null);
+    try {
+      const res = await callMcpTool<Record<string, unknown>>(toolName, {
+        max_results: 5,
+        page_size: 5,
+      });
+      if (res.isError) {
+        const err = typeof res.data?.['error'] === 'string' ? res.data['error'] : 'Request failed.';
+        const reauth = Boolean(res.data?.['reauth_required']);
+        setCatalogTestResult({
+          mcpId,
+          text: reauth ? `${err} Click "Reconnect Google" to refresh access.` : err,
+          isError: true,
+        });
+      } else if (toolName === 'gmail_list_messages') {
+        const msgs = Array.isArray(res.data?.['messages']) ? res.data['messages'] : [];
+        const subjects = msgs
+          .slice(0, 3)
+          .map((m) => (m as { subject?: string }).subject || '(no subject)')
+          .join(' · ');
+        setCatalogTestResult({
+          mcpId,
+          text: `Live Gmail read OK: ${msgs.length} message(s)${subjects ? ` — ${subjects}` : ''}`,
+        });
+      } else if (toolName === 'drive_list_files') {
+        const files = Array.isArray(res.data?.['files']) ? res.data['files'] : [];
+        const names = files
+          .slice(0, 3)
+          .map((f) => (f as { name?: string }).name || 'file')
+          .join(' · ');
+        setCatalogTestResult({
+          mcpId,
+          text: `Live Drive read OK: ${files.length} file(s)${names ? ` — ${names}` : ''}`,
+        });
+      } else if (toolName === 'inspect_database_schema') {
+        const counts = res.data?.['user_collection_counts'] as Record<string, unknown> | undefined;
+        const summary = counts
+          ? Object.entries(counts)
+              .map(([k, v]) => `${k}:${v}`)
+              .join(', ')
+          : 'schema loaded';
+        setCatalogTestResult({ mcpId, text: `Firestore OK (${summary})` });
+      }
+    } finally {
+      setCatalogBusy(false);
+    }
   };
 
   const handleCreateDisposableProject = async (e: React.FormEvent) => {
@@ -387,7 +705,7 @@ export function McpHubView({
               MCP Hub & App Creation
             </h1>
             <p className="text-xs text-neutral-500 mt-1 tabular-nums">
-              {mcps.length}/16 MCP servers · {totalTools} active tools ready for Gemini, ChatGPT, Claude, or any PKCE AI client.
+              {mcps.length} MCP servers · {mcps.filter((m) => m.status === 'connected').length} connected · {totalTools} active tools ready for Gemini, ChatGPT, Claude, or any PKCE AI client.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -418,25 +736,38 @@ export function McpHubView({
           </div>
         </div>
 
-        {/* 16 Connected MCP Hub Apps Grid */}
+        {/* Dynamic Connected MCP Catalog Grid */}
         <section className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5">
           <div className="flex items-center justify-between gap-4 mb-4">
-            <h2 className="text-sm font-semibold text-black dark:text-white">
-              Connected MCP Hub Apps (16/16)
+            <h2 className="text-sm font-semibold text-black dark:text-white tabular-nums">
+              Connected MCP Catalog ({mcps.filter((m) => m.status === 'connected').length}/{mcps.length} connected)
             </h2>
             <span className="text-[11px] text-neutral-500">
-              Click any app to inspect namespace & status
+              Click any MCP to connect, authorize, or inspect tools
             </span>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {mcps.map((mcp) => {
               const active = selectedMcp === mcp.id;
+              const statusDot =
+                mcp.status === 'connected'
+                  ? 'bg-emerald-500'
+                  : mcp.status === 'requires_auth'
+                    ? 'bg-amber-500'
+                    : mcp.status === 'error'
+                      ? 'bg-red-500'
+                      : 'bg-neutral-400';
+              const toolTotal = typeof mcp.tool_count === 'number' ? mcp.tool_count : mcp.sampleTools.length;
               return (
                 <button
                   key={mcp.id}
                   type="button"
-                  onClick={() => setSelectedMcp(active ? null : mcp.id)}
+                  onClick={() => {
+                    setSelectedMcp(active ? null : mcp.id);
+                    setCatalogKeyInput('');
+                    setCatalogTestResult(null);
+                  }}
                   className={`flex items-center gap-2.5 p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
                     active
                       ? 'bg-neutral-100 dark:bg-neutral-900 border-black dark:border-white'
@@ -445,12 +776,13 @@ export function McpHubView({
                 >
                   <McpIcon id={mcp.id} size={17} />
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-black dark:text-white truncate">
-                      {mcp.shortName}
+                    <div className="text-xs font-medium text-black dark:text-white truncate flex items-center gap-1.5">
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`} />
+                      <span className="truncate">{mcp.shortName}</span>
                     </div>
                     <div className="text-[10.5px] text-neutral-500 truncate tabular-nums">
-                      {mcp.isPrimary ? 'Primary · ' : ''}
-                      {mcp.sampleTools.length} tool{mcp.sampleTools.length === 1 ? '' : 's'}
+                      {mcp.category === 'Custom MCP' ? 'Custom · ' : mcp.isPrimary ? 'Primary · ' : ''}
+                      {toolTotal} tool{toolTotal === 1 ? '' : 's'}
                     </div>
                   </div>
                 </button>
@@ -458,32 +790,219 @@ export function McpHubView({
             })}
           </div>
 
-          {selectedMcpObj && (
-            <div className="mt-4 pt-4 border-t border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold text-black dark:text-white">
-                  {selectedMcpObj.name}{' '}
-                  <span className="font-mono text-neutral-500 font-normal">
-                    ({selectedMcpObj.namespace})
-                  </span>
+          {selectedMcpObj && (() => {
+            const linkedCustom = selectedMcpObj.custom_mcp_id
+              ? customMcps.find((c) => c.id === selectedMcpObj.custom_mcp_id)
+              : undefined;
+            const secretMeta = catalogSecrets[selectedMcpObj.id];
+            const isGoogleWorkspaceItem = selectedMcpObj.authMode === 'google_workspace';
+            const isBearerKeyItem = selectedMcpObj.authMode === 'bearer_token';
+            const wsConnected = Boolean(workspaceAccessToken);
+            return (
+              <div className="mt-4 pt-4 border-t border-neutral-200 dark:border-neutral-800 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-black dark:text-white flex flex-wrap items-center gap-2">
+                      <span>{selectedMcpObj.name}</span>
+                      <span className="font-mono text-neutral-500 font-normal">
+                        ({selectedMcpObj.namespace})
+                      </span>
+                    </div>
+                    <p className="text-xs text-neutral-600 dark:text-neutral-400 mt-0.5">
+                      {selectedMcpObj.description}
+                    </p>
+                    <div className="text-[11px] font-mono text-neutral-500 mt-1.5">
+                      Auth: {selectedMcpObj.authMode} · Status: {selectedMcpObj.status}
+                      {secretMeta?.configured ? ` · Key: ${secretMeta.hint}` : ''}
+                      {selectedMcpObj.envVarKey ? ` · Env: ${selectedMcpObj.envVarKey}` : ''}
+                    </div>
+                  </div>
+
+                  {/* Context-aware Connect actions */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {selectedMcpObj.id === 'github' && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('oauth')}
+                        className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer"
+                      >
+                        {ghActive ? 'Reconnect GitHub' : 'Connect GitHub'}
+                      </button>
+                    )}
+
+                    {selectedMcpObj.id === 'vercel' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowVercelForm(true);
+                          document.getElementById('cortex-vercel-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                        className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer"
+                      >
+                        {vercel?.verified ? 'Manage Token' : 'Connect Vercel'}
+                      </button>
+                    )}
+
+                    {isGoogleWorkspaceItem && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={workspaceConnecting}
+                          onClick={() => void connectGoogleWorkspace().then(() => onRefresh())}
+                          className="px-3 py-1.5 rounded-md bg-black dark:bg-white disabled:opacity-50 text-white dark:text-black text-xs font-medium cursor-pointer"
+                        >
+                          {workspaceConnecting
+                            ? 'Opening Google...'
+                            : wsConnected
+                              ? 'Reconnect Google'
+                              : `Connect ${selectedMcpObj.shortName}`}
+                        </button>
+                        {wsConnected && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={catalogBusy}
+                              onClick={() =>
+                                void handleTestGoogleTool(
+                                  selectedMcpObj.id,
+                                  selectedMcpObj.id === 'google_gmail' ? 'gmail_list_messages' : 'drive_list_files',
+                                )
+                              }
+                              className="px-3 py-1.5 rounded-md border border-neutral-300 dark:border-neutral-700 text-xs font-medium text-black dark:text-white cursor-pointer"
+                            >
+                              Test Read
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                disconnectGoogleWorkspace();
+                                onRefresh();
+                              }}
+                              className="px-3 py-1.5 rounded-md border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 cursor-pointer"
+                            >
+                              Disconnect
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    {selectedMcpObj.id === 'firebase' && (
+                      <button
+                        type="button"
+                        disabled={catalogBusy}
+                        onClick={() => void handleTestGoogleTool('firebase', 'inspect_database_schema')}
+                        className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer"
+                      >
+                        Inspect Firestore
+                      </button>
+                    )}
+
+                    {linkedCustom && (linkedCustom.authMode === 'pkce' || linkedCustom.authMode === 'oauth') && (
+                      <button
+                        type="button"
+                        disabled={customBusyId === linkedCustom.id}
+                        onClick={() => void handleStartCustomOAuth(linkedCustom)}
+                        className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer"
+                      >
+                        {linkedCustom.oauth?.authenticated ? 'Reconnect OAuth' : 'Sign In'}
+                      </button>
+                    )}
+
+                    {linkedCustom && (
+                      <button
+                        type="button"
+                        disabled={customBusyId === linkedCustom.id}
+                        onClick={() => void handleSyncCustomMcp(linkedCustom)}
+                        className="px-3 py-1.5 rounded-md border border-neutral-300 dark:border-neutral-700 text-xs font-medium text-black dark:text-white cursor-pointer"
+                      >
+                        Sync Tools
+                      </button>
+                    )}
+
+                    {selectedMcpObj.id === 'terminal' ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('terminal')}
+                        className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer"
+                      >
+                        Open Sandbox Studio
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('explore')}
+                        className="px-3 py-1.5 rounded-md border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-xs font-medium text-black dark:text-white cursor-pointer"
+                      >
+                        Tool Runtime
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <p className="text-xs text-neutral-600 dark:text-neutral-400 mt-0.5">
-                  {selectedMcpObj.description}
-                </p>
-                <div className="text-[11px] font-mono text-neutral-500 mt-1.5">
-                  Auth: {selectedMcpObj.authMode} · Status: {selectedMcpObj.status}
-                  {selectedMcpObj.envVarKey ? ` · Env: ${selectedMcpObj.envVarKey}` : ''}
-                </div>
+
+                {/* Inline API key / connection string form for bearer_token catalog items */}
+                {isBearerKeyItem && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSaveCatalogProviderKey(selectedMcpObj.id);
+                    }}
+                    className="flex flex-col sm:flex-row gap-2 pt-1"
+                  >
+                    <input
+                      type="password"
+                      value={catalogKeyInput}
+                      onChange={(e) => setCatalogKeyInput(e.target.value)}
+                      placeholder={`Paste ${selectedMcpObj.envVarKey || `${selectedMcpObj.shortName} token`}...`}
+                      autoComplete="off"
+                      className={`flex-1 font-mono ${INPUT_CLASS}`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={catalogBusy || !catalogKeyInput.trim()}
+                      className="h-9 px-3.5 rounded-md bg-black dark:bg-white disabled:opacity-50 text-white dark:text-black text-xs font-medium cursor-pointer shrink-0"
+                    >
+                      {secretMeta?.configured ? 'Update Key' : 'Connect'}
+                    </button>
+                    {secretMeta?.configured && (
+                      <button
+                        type="button"
+                        disabled={catalogBusy}
+                        onClick={() => void handleDeleteCatalogProviderKey(selectedMcpObj.id)}
+                        className="h-9 px-3 rounded-md border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 cursor-pointer shrink-0"
+                      >
+                        Disconnect
+                      </button>
+                    )}
+                  </form>
+                )}
+
+                {isGoogleWorkspaceItem && workspaceError && (
+                  <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 px-3 py-2 text-xs text-black dark:text-white">
+                    {workspaceError}
+                  </div>
+                )}
+
+                {isGoogleWorkspaceItem && !wsConnected && (
+                  <div className="text-[11px] text-neutral-500">
+                    Read-only scopes: <span className="font-mono">gmail.readonly</span> and <span className="font-mono">drive.readonly</span>. Token stays in memory only (never stored in localStorage).
+                  </div>
+                )}
+
+                {catalogTestResult && catalogTestResult.mcpId === selectedMcpObj.id && (
+                  <div
+                    className={`rounded-md border px-3 py-2 text-xs ${
+                      catalogTestResult.isError
+                        ? 'bg-neutral-100 dark:bg-neutral-900 border-neutral-400 dark:border-neutral-600 text-black dark:text-white'
+                        : 'bg-[#fafafa] dark:bg-black border-neutral-200 dark:border-neutral-800 text-black dark:text-white'
+                    }`}
+                  >
+                    {catalogTestResult.text}
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('explore')}
-                className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer shrink-0"
-              >
-                Test in Tool Runtime
-              </button>
-            </div>
-          )}
+            );
+          })()}
         </section>
 
         {/* Backend MCP Server & Auth Tokens */}
@@ -696,7 +1215,7 @@ export function McpHubView({
             </div>
 
             {/* Vercel Card */}
-            <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4">
+            <div id="cortex-vercel-card" className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4">
               <div className="flex items-center gap-2.5 mb-2">
                 <McpIcon id="vercel" size={15} />
                 <div className="min-w-0">
@@ -807,7 +1326,7 @@ export function McpHubView({
                 Custom MCP Servers ({customMcps.length})
               </h2>
               <p className="text-xs text-neutral-500 mt-0.5">
-                Connect any external MCP endpoint with None, Bearer Token, OAuth, or PKCE. AI clients can also add Bearer MCPs via <span className="font-mono text-black dark:text-white">cortex.add_custom_mcp</span>.
+                Paste any MCP domain or URL (no <span className="font-mono">https://</span> needed) — Cortex auto-detects PKCE OAuth, Bearer, or open endpoints, appears in the catalog above, and exposes discovered tools as <span className="font-mono text-black dark:text-white">custom.&lt;name&gt;.*</span> to AI clients.
               </p>
             </div>
           </div>
@@ -815,78 +1334,256 @@ export function McpHubView({
           <form onSubmit={handleAddCustomMcp} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
             <input
               type="text"
-              value={customMcpName}
-              onChange={(e) => setCustomMcpName(e.target.value)}
-              placeholder="Server name"
-              className={`sm:col-span-3 ${INPUT_CLASS}`}
+              value={customMcpUrl}
+              onChange={(e) => {
+                setCustomMcpUrl(e.target.value);
+                if (probePreview) setProbePreview(null);
+              }}
+              placeholder="mcp.higgsfield.ai/mcp"
+              className={`sm:col-span-5 font-mono ${INPUT_CLASS}`}
             />
             <input
-              type="url"
-              value={customMcpUrl}
-              onChange={(e) => setCustomMcpUrl(e.target.value)}
-              placeholder="https://your-mcp.example.com/mcp"
-              className={`sm:col-span-4 font-mono ${INPUT_CLASS}`}
+              type="text"
+              value={customMcpName}
+              onChange={(e) => setCustomMcpName(e.target.value)}
+              placeholder="Name (optional)"
+              className={`sm:col-span-3 ${INPUT_CLASS}`}
             />
             <select
               value={customMcpAuth}
-              onChange={(e) => setCustomMcpAuth(e.target.value as 'none' | 'bearer' | 'oauth' | 'pkce')}
+              onChange={(e) => setCustomMcpAuth(e.target.value as 'auto' | 'none' | 'bearer' | 'oauth' | 'pkce')}
               className={`sm:col-span-2 ${INPUT_CLASS}`}
             >
-              <option value="bearer">Bearer</option>
-              <option value="pkce">PKCE</option>
+              <option value="auto">Auto-Detect</option>
+              <option value="pkce">PKCE OAuth</option>
               <option value="oauth">OAuth</option>
+              <option value="bearer">Bearer</option>
               <option value="none">No Auth</option>
             </select>
             <button
-              type="submit"
-              className="sm:col-span-3 h-9 px-3 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              type="button"
+              disabled={probingCustom || !customMcpUrl.trim()}
+              onClick={() => void handleProbeCustomMcp()}
+              className="sm:col-span-2 h-9 px-3 rounded-md border border-neutral-300 dark:border-neutral-700 hover:border-black dark:hover:border-white disabled:opacity-50 text-xs font-medium text-black dark:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <Plus size={13} />
-              Add Custom MCP
+              <Wand2 size={12} />
+              {probingCustom ? 'Checking...' : 'Detect Auth'}
             </button>
+
             {customMcpAuth === 'bearer' && (
               <input
                 type="password"
                 value={customMcpToken}
                 onChange={(e) => setCustomMcpToken(e.target.value)}
                 placeholder="Bearer token (stored server-side, masked in UI)"
-                className={`sm:col-span-12 font-mono ${INPUT_CLASS}`}
+                className={`sm:col-span-9 font-mono ${INPUT_CLASS}`}
               />
             )}
+
+            <button
+              type="submit"
+              disabled={addingCustom || !customMcpUrl.trim()}
+              className={`${customMcpAuth === 'bearer' ? 'sm:col-span-3' : 'sm:col-span-12'} h-9 px-4 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-50 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer`}
+            >
+              <Plus size={13} />
+              {addingCustom ? 'Connecting...' : 'Add & Connect Custom MCP'}
+            </button>
           </form>
 
+          {probePreview && (
+            <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-3 text-xs space-y-1">
+              <div className="font-medium text-black dark:text-white flex flex-wrap items-center gap-2">
+                <span>Detected: <span className="font-mono">{probePreview.authMode}</span></span>
+                {probePreview.supportsDcr && <span className="font-mono text-[10.5px] text-neutral-500">· Dynamic Client Registration</span>}
+                {probePreview.supportsPkceS256 && <span className="font-mono text-[10.5px] text-neutral-500">· PKCE S256</span>}
+                {probePreview.httpStatus ? <span className="font-mono text-[10.5px] text-neutral-500">· HTTP {probePreview.httpStatus}</span> : null}
+              </div>
+              <div className="text-[11px] text-neutral-500">{probePreview.note}</div>
+              {probePreview.scopesSupported.length > 0 && (
+                <div className="text-[10.5px] font-mono text-neutral-500">
+                  Scopes: {probePreview.scopesSupported.join(' ')}
+                </div>
+              )}
+            </div>
+          )}
+
           {customMcpMsg && (
-            <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 px-3 py-2 text-xs text-black dark:text-white">
+            <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 px-3 py-2 text-xs text-black dark:text-white break-words">
               {customMcpMsg}
             </div>
           )}
 
           {customMcps.length > 0 && (
             <div className="divide-y divide-neutral-200 dark:divide-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-md">
-              {customMcps.map((m) => (
-                <div key={m.id} className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-medium text-black dark:text-white flex items-center gap-2 truncate">
-                      <span>{m.name}</span>
-                      <span className="text-[10px] font-mono text-neutral-500">· {m.authMode}</span>
-                      {m.source === 'mcp' && (
-                        <span className="text-[10px] font-mono text-neutral-500">· via AI</span>
-                      )}
+              {customMcps.map((m) => {
+                const isExpanded = Boolean(expandedCustomTools[m.id]);
+                const toolCount = m.toolCount ?? m.tools?.length ?? 0;
+                const isBusy = customBusyId === m.id;
+                const needsOAuth = m.authMode === 'pkce' || m.authMode === 'oauth';
+                return (
+                  <div key={m.id} className="p-3 space-y-2 text-xs">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="font-medium text-black dark:text-white flex flex-wrap items-center gap-2">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              m.status === 'connected'
+                                ? 'bg-emerald-500'
+                                : m.status === 'error'
+                                  ? 'bg-red-500'
+                                  : 'bg-amber-500'
+                            }`}
+                          />
+                          <span>{m.name}</span>
+                          <span className="text-[10px] font-mono text-neutral-500">· {m.authMode}</span>
+                          <span className="text-[10px] font-mono text-neutral-500 tabular-nums">
+                            · {toolCount} tool{toolCount === 1 ? '' : 's'}
+                          </span>
+                          {m.source === 'mcp' && (
+                            <span className="text-[10px] font-mono text-neutral-500">· via AI</span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-neutral-500 truncate mt-0.5">
+                          {m.url}{m.bearerHint ? ` · ${m.bearerHint}` : ''}
+                        </div>
+                        {m.lastError && (
+                          <div className="text-[11px] text-neutral-600 dark:text-neutral-400 mt-1">
+                            {m.lastError}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {needsOAuth && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleStartCustomOAuth(m)}
+                            className="px-2.5 py-1 rounded bg-black dark:bg-white disabled:opacity-50 text-white dark:text-black text-[11px] font-medium cursor-pointer"
+                          >
+                            {isBusy ? 'Working...' : m.oauth?.authenticated ? 'Reconnect' : 'Sign In'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setCustomBearerFormId(customBearerFormId === m.id ? null : m.id)}
+                          className="px-2.5 py-1 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] text-black dark:text-white cursor-pointer"
+                        >
+                          {m.bearerHint ? 'Update Token' : 'Set Token'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleSyncCustomMcp(m)}
+                          className="px-2.5 py-1 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] text-black dark:text-white inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw size={11} className={isBusy ? 'animate-spin' : ''} />
+                          Sync
+                        </button>
+                        {toolCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedCustomTools((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                            }
+                            className="px-2 py-1 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-600 dark:text-neutral-300 inline-flex items-center gap-0.5 cursor-pointer"
+                          >
+                            {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                            Tools
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveCustomMcp(m.id)}
+                          className="text-neutral-500 hover:text-black dark:hover:text-white p-1 cursor-pointer shrink-0"
+                          title="Remove custom MCP"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </div>
-                    <div className="text-[11px] font-mono text-neutral-500 truncate">
-                      {m.url}{m.bearerHint ? ` · ${m.bearerHint}` : ''}
-                    </div>
+
+                    {customClientIdFormId === m.id && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleStartCustomOAuth(m, {
+                            clientId: customClientIdInput,
+                            clientSecret: customClientSecretInput,
+                          });
+                        }}
+                        className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800"
+                      >
+                        <input
+                          type="text"
+                          value={customClientIdInput}
+                          onChange={(e) => setCustomClientIdInput(e.target.value)}
+                          placeholder="OAuth Client ID"
+                          className={`sm:col-span-5 font-mono ${INPUT_CLASS}`}
+                        />
+                        <input
+                          type="password"
+                          value={customClientSecretInput}
+                          onChange={(e) => setCustomClientSecretInput(e.target.value)}
+                          placeholder="Client Secret (optional)"
+                          className={`sm:col-span-4 font-mono ${INPUT_CLASS}`}
+                        />
+                        <button
+                          type="submit"
+                          disabled={isBusy || !customClientIdInput.trim()}
+                          className="sm:col-span-3 h-9 px-3 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer"
+                        >
+                          Authorize
+                        </button>
+                      </form>
+                    )}
+
+                    {customBearerFormId === m.id && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSaveCustomBearer(m.id, customBearerInput);
+                        }}
+                        className="flex gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800"
+                      >
+                        <input
+                          type="password"
+                          value={customBearerInput}
+                          onChange={(e) => setCustomBearerInput(e.target.value)}
+                          placeholder="Paste Bearer token / API key..."
+                          autoComplete="off"
+                          className={`flex-1 font-mono ${INPUT_CLASS}`}
+                        />
+                        <button
+                          type="submit"
+                          disabled={isBusy || !customBearerInput.trim()}
+                          className="h-9 px-3 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer shrink-0"
+                        >
+                          Save & Sync
+                        </button>
+                      </form>
+                    )}
+
+                    {isExpanded && m.tools && m.tools.length > 0 && (
+                      <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-1.5">
+                        {m.tools.map((t) => (
+                          <div key={t.namespacedName} className="rounded bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 px-2.5 py-1.5">
+                            <div className="text-[11px] font-mono text-black dark:text-white break-all">
+                              {t.namespacedName}
+                            </div>
+                            {t.description && (
+                              <div className="text-[10.5px] text-neutral-500 line-clamp-2 mt-0.5">
+                                {t.description}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveCustomMcp(m.id)}
-                    className="text-neutral-500 hover:text-black dark:hover:text-white p-1 cursor-pointer shrink-0"
-                    title="Remove custom MCP"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

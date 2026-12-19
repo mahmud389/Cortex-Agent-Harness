@@ -3,12 +3,16 @@ import {
   Code2,
   Database,
   FileText,
+  Flame,
   FolderOpen,
   GitCompare,
   Globe,
+  HardDrive,
   Layers,
+  Mail,
   MessageSquare,
   MonitorCheck,
+  Plug,
   Search,
   Share2,
   Terminal,
@@ -21,6 +25,13 @@ const TILE_BASE =
 
 export function McpIcon({ id, size = 18 }: { id: string; size?: number }) {
   const s = size - 2;
+  if (id.startsWith('custom:')) {
+    return (
+      <div className={`${TILE_BASE} bg-black dark:bg-white border-black dark:border-white text-white dark:text-black`}>
+        <Plug size={s} />
+      </div>
+    );
+  }
   switch (id) {
     case 'cortex':
       return (
@@ -50,6 +61,24 @@ export function McpIcon({ id, size = 18 }: { id: string; size?: number }) {
       return (
         <div className={`${TILE_BASE} bg-black dark:bg-white border-black dark:border-white text-white dark:text-black`}>
           <Triangle size={size - 5} className="fill-current" />
+        </div>
+      );
+    case 'google_gmail':
+      return (
+        <div className={`${TILE_BASE} bg-neutral-50 dark:bg-[#0d0d0d] border-neutral-200 dark:border-neutral-800 text-red-600 dark:text-red-400`}>
+          <Mail size={s} />
+        </div>
+      );
+    case 'google_drive':
+      return (
+        <div className={`${TILE_BASE} bg-neutral-50 dark:bg-[#0d0d0d] border-neutral-200 dark:border-neutral-800 text-emerald-600 dark:text-emerald-400`}>
+          <HardDrive size={s} />
+        </div>
+      );
+    case 'firebase':
+      return (
+        <div className={`${TILE_BASE} bg-neutral-50 dark:bg-[#0d0d0d] border-neutral-200 dark:border-neutral-800 text-amber-600 dark:text-amber-400`}>
+          <Flame size={s} />
         </div>
       );
     case 'google_tools':

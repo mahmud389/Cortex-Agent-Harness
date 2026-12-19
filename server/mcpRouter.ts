@@ -21,18 +21,29 @@ import {
   addCustomMcp,
   createDisposableProject,
   deleteDisposableProject,
+  findCustomMcpBySlug,
+  getCatalogProviderSecret,
   getDisposableProject,
   isProjectRevoked,
-  isValidHttpUrl,
   listCustomMcps,
+  listCustomMcpsRaw,
   listDisposableProjects,
   removeCustomMcp,
   revokeDisposableProject,
   sanitizeCustomMcp,
   searchDisposableProjects,
+  updateCustomMcp,
   updateDisposableProjectFile,
   upsertDisposableProject,
+  type CustomMcpAuthMode,
 } from './cortexStore.ts';
+import {
+  guessNameFromUrl,
+  invokeCustomMcpTool,
+  normalizeMcpUrl,
+  probeCustomMcpAuth,
+  syncRemoteMcp,
+} from './customMcpClient.ts';
 import {
   firestoreCreateUserProject,
   firestoreDeleteUserProject,
@@ -87,6 +98,7 @@ export interface McpCallContext {
   cookieSessionId?: string | null;
   baseUrl?: string;
   firebaseIdToken?: string | null;
+  googleAccessToken?: string | null;
   _dispatchDepth?: number;
 }
 
@@ -183,7 +195,7 @@ function resolveBaseUrl(ctx: McpCallContext): string {
   return (ctx.baseUrl || getAppUrl()).replace(/\/+$/, '');
 }
 
-export function getAllMcpTools() {
+export function getAllMcpTools(ctx?: McpCallContext) {
   const gateway = GATEWAY_TOOL_DEFINITIONS.map((t) => ({
     name: t.name,
     description: t.description,
@@ -212,7 +224,27 @@ export function getAllMcpTools() {
     },
   }));
 
-  return [...gateway, ...platform];
+  const customTools = listCustomMcpsRaw(ctx?.firebaseUser?.uid ?? null).flatMap((m) =>
+    (m.tools ?? []).map((t) => ({
+      name: `custom.${m.slug}.${t.name}`,
+      description: `[${m.name}] ${t.description || t.name}`,
+      inputSchema:
+        t.inputSchema && typeof t.inputSchema === 'object'
+          ? t.inputSchema
+          : { type: 'object', properties: {}, additionalProperties: true },
+      annotations: {
+        module: `custom:${m.slug}`,
+        permission: 'external_mcp',
+        mutating: false,
+        requiresApproval: false,
+        customMcpId: m.id,
+        customMcpName: m.name,
+        remoteToolName: t.name,
+      },
+    })),
+  );
+
+  return [...gateway, ...platform, ...customTools];
 }
 
 function resolveGithubToken(ctx: McpCallContext): string | null {
@@ -282,15 +314,26 @@ function resolveVercelStatus(ctx: McpCallContext, expectedClientId?: string) {
 function getEnrichedExternalMcps(onlyPrimary = false, ctx: McpCallContext = { source: 'mcp-client' }) {
   const gh = resolveGithubStatus(ctx);
   const vc = resolveVercelStatus(ctx);
+  const ownerUid = ctx.firebaseUser?.uid ?? null;
+  const hasGoogleWorkspace = Boolean(ctx.googleAccessToken);
 
-  return EXTERNAL_MCPS.filter((m) => (onlyPrimary ? m.isPrimary : true)).map((m) => {
+  const builtIn = EXTERNAL_MCPS.filter((m) => (onlyPrimary ? m.isPrimary : true)).map((m) => {
     let connectionStatus: 'connected' | 'requires_auth' | 'ready' = 'ready';
+    let userSecretConfigured = false;
     if (m.id === 'github') {
       connectionStatus = gh.verified || gh.live_token_available ? 'connected' : 'requires_auth';
     } else if (m.id === 'vercel') {
       connectionStatus = vc.verified ? 'connected' : 'requires_auth';
     } else if (m.id === 'cortex') {
       connectionStatus = 'connected';
+    } else if (m.id === 'google_gmail' || m.id === 'google_drive') {
+      connectionStatus = hasGoogleWorkspace ? 'connected' : 'requires_auth';
+    } else if (m.id === 'firebase') {
+      connectionStatus = ownerUid ? 'connected' : 'requires_auth';
+    } else if (m.authMode === 'bearer_token') {
+      userSecretConfigured = Boolean(getCatalogProviderSecret(ownerUid, m.id));
+      const envConfigured = Boolean(m.envVarKey && process.env[m.envVarKey]?.trim());
+      connectionStatus = userSecretConfigured || envConfigured ? 'connected' : 'requires_auth';
     } else if (m.envVarKey && !process.env[m.envVarKey]?.trim()) {
       connectionStatus = 'requires_auth';
     }
@@ -298,9 +341,31 @@ function getEnrichedExternalMcps(onlyPrimary = false, ctx: McpCallContext = { so
     return {
       ...m,
       status: connectionStatus,
-      env_configured: m.envVarKey ? Boolean(process.env[m.envVarKey]?.trim()) : true,
+      env_configured:
+        userSecretConfigured || (m.envVarKey ? Boolean(process.env[m.envVarKey]?.trim()) : true),
     };
   });
+
+  if (onlyPrimary) return builtIn;
+
+  const customItems = listCustomMcpsRaw(ownerUid).map((m) => ({
+    id: `custom:${m.id}`,
+    custom_mcp_id: m.id,
+    name: m.name,
+    shortName: m.name.slice(0, 18),
+    category: 'Custom MCP' as const,
+    authMode: `custom_${m.authMode}` as const,
+    isPrimary: false,
+    description: m.description || `Remote MCP endpoint at ${m.url}`,
+    namespace: `custom.${m.slug}.*`,
+    sampleTools: (m.tools ?? []).slice(0, 6).map((t) => `custom.${m.slug}.${t.name}`),
+    url: m.url,
+    tool_count: (m.tools ?? []).length,
+    status: m.status,
+    env_configured: m.status === 'connected',
+  }));
+
+  return [...builtIn, ...customItems];
 }
 
 export async function executeMcpToolCall(
@@ -381,6 +446,8 @@ export async function executeMcpToolCall(
       const gh = resolveGithubStatus(ctx);
       const vc = resolveVercelStatus(ctx);
       const envReadiness = getEnvReadiness();
+      const customList = listCustomMcpsRaw(ctx.firebaseUser?.uid ?? null);
+      const allTools = getAllMcpTools(ctx);
       return finish(
         true,
         {
@@ -390,9 +457,11 @@ export async function executeMcpToolCall(
           status: 'online',
           primary_mcps: PRIMARY_MCPS,
           external_mcp_count: EXTERNAL_MCPS.length,
+          custom_mcp_count: customList.length,
           gateway_tool_count: GATEWAY_TOOL_DEFINITIONS.length,
           platform_tool_count: CORTEX_PLATFORM_TOOLS.length,
-          total_tool_count: GATEWAY_TOOL_DEFINITIONS.length + CORTEX_PLATFORM_TOOLS.length,
+          custom_tool_count: allTools.length - GATEWAY_TOOL_DEFINITIONS.length - CORTEX_PLATFORM_TOOLS.length,
+          total_tool_count: allTools.length,
           firebase_auth: {
             project_id: getFirebaseProjectId(),
             authenticated: Boolean(ctx.firebaseUser),
@@ -410,12 +479,13 @@ export async function executeMcpToolCall(
             github_live_token_available: gh.live_token_available,
             vercel_client_id_verified: vc.verified,
             vercel_token_configured: vc.token_configured,
+            google_workspace_connected: Boolean(ctx.googleAccessToken),
           },
           env_configured_count: envReadiness.filter((e) => e.configured).length,
           env_total_count: envReadiness.length,
           app_url: getAppUrl(),
         },
-        `Platform online · 16/16 MCPs · Firebase=${Boolean(ctx.firebaseUser)} · GH=${gh.verified} · VC=${vc.verified}`,
+        `Platform online · ${EXTERNAL_MCPS.length} built-in + ${customList.length} custom MCPs · Firebase=${Boolean(ctx.firebaseUser)} · GH=${gh.verified} · VC=${vc.verified}`,
       );
     }
 
@@ -1556,38 +1626,123 @@ export async function executeMcpToolCall(
       );
     }
 
+    case 'cortex.probe_custom_mcp': {
+      const rawUrl = typeof args['url'] === 'string' ? args['url'].trim() : '';
+      if (!rawUrl) {
+        return finish(false, { ok: false, error: 'Provide "url" (domain or full https:// URL).' }, 'Missing URL for probe');
+      }
+      const probe = await probeCustomMcpAuth(rawUrl);
+      return finish(
+        probe.ok,
+        probe as unknown as Record<string, unknown>,
+        `Probed ${probe.normalizedUrl || rawUrl}: auth=${probe.authMode} (dcr=${probe.supportsDcr}, tools=${probe.initialTools.length})`,
+        probe.ok ? 'ok' : 'warning',
+      );
+    }
+
     case 'cortex.add_custom_mcp': {
-      const mcpName = typeof args['name'] === 'string' ? args['name'].trim() : '';
-      const mcpUrl = typeof args['url'] === 'string' ? args['url'].trim() : '';
+      const rawUrl = typeof args['url'] === 'string' ? args['url'].trim() : '';
       const bearerToken =
         typeof args['bearer_token'] === 'string' ? args['bearer_token'].trim() : '';
       const description =
         typeof args['description'] === 'string' ? args['description'].trim() : '';
+      const rawMode =
+        typeof args['auth_mode'] === 'string' ? args['auth_mode'].trim().toLowerCase() : 'auto';
+      const allowedModes: CustomMcpAuthMode[] = ['none', 'bearer', 'oauth', 'pkce'];
 
-      if (!mcpName || !mcpUrl || !isValidHttpUrl(mcpUrl)) {
+      if (!rawUrl) {
+        return finish(false, { error: '"url" is required (e.g. mcp.higgsfield.ai/mcp).' }, 'Invalid cortex.add_custom_mcp payload');
+      }
+
+      let normalizedUrl: string;
+      try {
+        normalizedUrl = normalizeMcpUrl(rawUrl);
+      } catch (err) {
         return finish(
           false,
-          { error: 'Valid "name" and http(s) "url" are required.' },
-          'Invalid cortex.add_custom_mcp payload',
+          { error: err instanceof Error ? err.message : 'Invalid MCP URL.' },
+          'Invalid cortex.add_custom_mcp URL',
         );
+      }
+
+      const probe = await probeCustomMcpAuth(normalizedUrl);
+      if (!probe.ok && probe.error && /private or loopback|Only http/i.test(probe.error)) {
+        return finish(false, { error: probe.error }, 'Blocked unsafe custom MCP URL', 'warning');
+      }
+
+      const resolvedMode: CustomMcpAuthMode = allowedModes.includes(rawMode as CustomMcpAuthMode)
+        ? (rawMode as CustomMcpAuthMode)
+        : probe.authMode || (bearerToken ? 'bearer' : 'none');
+
+      const mcpName =
+        (typeof args['name'] === 'string' && args['name'].trim()) ||
+        probe.serverInfo?.name ||
+        probe.nameGuess ||
+        guessNameFromUrl(normalizedUrl);
+
+      let status: 'connected' | 'requires_auth' | 'error' = 'requires_auth';
+      let lastError: string | null = null;
+      let tools = probe.initialTools;
+      let serverInfo = probe.serverInfo;
+      let lastSyncedAt: string | null = tools.length > 0 ? new Date().toISOString() : null;
+
+      if (resolvedMode === 'none' && probe.reachable) {
+        status = 'connected';
+      } else if (resolvedMode === 'bearer' && bearerToken) {
+        const sync = await syncRemoteMcp(normalizedUrl, bearerToken);
+        if (sync.ok) {
+          status = 'connected';
+          tools = sync.tools;
+          serverInfo = sync.serverInfo;
+          lastSyncedAt = new Date().toISOString();
+        } else {
+          status = sync.status === 401 || sync.status === 403 ? 'requires_auth' : 'error';
+          lastError = sync.error || 'Bearer token rejected.';
+        }
       }
 
       const created = addCustomMcp({
         ownerUid: ctx.firebaseUser?.uid ?? null,
         name: mcpName,
-        url: mcpUrl,
-        authMode: bearerToken ? 'bearer' : 'none',
+        url: normalizedUrl,
+        authMode: resolvedMode,
         bearerToken: bearerToken || undefined,
         description,
         source: 'mcp',
+        status,
+        lastError,
+        oauth:
+          probe.authorizationEndpoint && probe.tokenEndpoint
+            ? {
+                authorizationServer: probe.authorizationServer,
+                authorizationEndpoint: probe.authorizationEndpoint,
+                tokenEndpoint: probe.tokenEndpoint,
+                registrationEndpoint: probe.registrationEndpoint,
+                supportsDcr: probe.supportsDcr,
+                supportsPkceS256: probe.supportsPkceS256,
+                scopes: probe.scopesSupported,
+              }
+            : null,
+        tools,
+        serverInfo,
+        lastSyncedAt,
+        lastCheckedAt: new Date().toISOString(),
       });
+
       return finish(
         true,
         {
           ok: true,
           custom_mcp: sanitizeCustomMcp(created),
+          probe,
+          next_step:
+            created.status === 'connected'
+              ? `Connected and exposed ${created.tools?.length ?? 0} tool(s) as custom.${created.slug}.*`
+              : created.authMode === 'pkce' || created.authMode === 'oauth'
+                ? 'Open the Cortex MCP Hub to complete OAuth sign-in and discover tools.'
+                : 'Provide a Bearer token in the Cortex MCP Hub to connect and discover tools.',
         },
-        `Added custom MCP "${created.name}" (${created.authMode})`,
+        `Added custom MCP "${created.name}" (${created.authMode}, status=${created.status}, tools=${created.tools?.length ?? 0})`,
       );
     }
 
@@ -1598,6 +1753,256 @@ export async function executeMcpToolCall(
         { count: list.length, custom_mcps: list },
         `Listed ${list.length} custom MCP server(s)`,
       );
+    }
+
+    case 'gmail_list_messages': {
+      const token = ctx.googleAccessToken?.trim();
+      if (!token) {
+        return finish(
+          false,
+          {
+            ok: false,
+            code: 'GOOGLE_WORKSPACE_AUTH_REQUIRED',
+            error: 'Connect Gmail in the Cortex MCP Catalog ("Sign in with Google") and pass the X-Google-Access-Token header.',
+          },
+          'Blocked gmail_list_messages — Google Workspace token missing',
+          'warning',
+        );
+      }
+      const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
+      const maxResults =
+        typeof args['max_results'] === 'number'
+          ? Math.min(25, Math.max(1, Math.round(args['max_results'])))
+          : 10;
+      const qs = new URLSearchParams({ maxResults: String(maxResults) });
+      if (query) qs.set('q', query);
+      try {
+        const resp = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = (await resp.json()) as {
+          messages?: Array<{ id: string; threadId: string }>;
+          error?: { message?: string; status?: string };
+        };
+        if (!resp.ok) {
+          return finish(
+            false,
+            {
+              ok: false,
+              status: resp.status,
+              reauth_required: resp.status === 401 || resp.status === 403,
+              error: data.error?.message || `Gmail API returned HTTP ${resp.status}`,
+            },
+            `Gmail list failed (HTTP ${resp.status})`,
+            'warning',
+          );
+        }
+        const rawIds = (data.messages ?? []).slice(0, maxResults);
+        const messages = await Promise.all(
+          rawIds.map(async (m) => {
+            try {
+              const metaResp = await fetch(
+                `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`,
+                { headers: { Authorization: `Bearer ${token}` } },
+              );
+              if (!metaResp.ok) return { id: m.id, threadId: m.threadId };
+              const meta = (await metaResp.json()) as {
+                snippet?: string;
+                payload?: { headers?: Array<{ name?: string; value?: string }> };
+              };
+              const headers = meta.payload?.headers ?? [];
+              const getHeader = (name: string) =>
+                headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || null;
+              return {
+                id: m.id,
+                threadId: m.threadId,
+                subject: getHeader('Subject'),
+                from: getHeader('From'),
+                date: getHeader('Date'),
+                snippet: meta.snippet || null,
+              };
+            } catch {
+              return { id: m.id, threadId: m.threadId };
+            }
+          }),
+        );
+        return finish(true, { ok: true, live: true, count: messages.length, messages }, `Listed ${messages.length} Gmail message(s)`);
+      } catch (err) {
+        return finish(false, { ok: false, error: err instanceof Error ? err.message : 'Gmail API error' }, 'Gmail request failed');
+      }
+    }
+
+    case 'gmail_get_message': {
+      const token = ctx.googleAccessToken?.trim();
+      const id = typeof args['message_id'] === 'string' ? args['message_id'].trim() : '';
+      if (!token) {
+        return finish(false, { ok: false, code: 'GOOGLE_WORKSPACE_AUTH_REQUIRED', error: 'Connect Gmail in the Cortex MCP Catalog first.' }, 'Blocked gmail_get_message', 'warning');
+      }
+      if (!id) {
+        return finish(false, { ok: false, error: '"message_id" is required.' }, 'Missing message_id');
+      }
+      try {
+        const resp = await fetch(
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        const data = (await resp.json()) as {
+          id?: string;
+          threadId?: string;
+          snippet?: string;
+          labelIds?: string[];
+          payload?: { headers?: Array<{ name?: string; value?: string }> };
+          error?: { message?: string };
+        };
+        if (!resp.ok) {
+          return finish(
+            false,
+            { ok: false, status: resp.status, reauth_required: resp.status === 401 || resp.status === 403, error: data.error?.message || `Gmail HTTP ${resp.status}` },
+            `Gmail get message failed (HTTP ${resp.status})`,
+            'warning',
+          );
+        }
+        const headers = data.payload?.headers ?? [];
+        const getHeader = (hName: string) =>
+          headers.find((h) => h.name?.toLowerCase() === hName.toLowerCase())?.value || null;
+        return finish(
+          true,
+          {
+            ok: true,
+            live: true,
+            id: data.id,
+            threadId: data.threadId,
+            subject: getHeader('Subject'),
+            from: getHeader('From'),
+            to: getHeader('To'),
+            date: getHeader('Date'),
+            labelIds: data.labelIds ?? [],
+            snippet: data.snippet ?? null,
+          },
+          `Read Gmail message "${getHeader('Subject') || id}"`,
+        );
+      } catch (err) {
+        return finish(false, { ok: false, error: err instanceof Error ? err.message : 'Gmail API error' }, 'Gmail get message error');
+      }
+    }
+
+    case 'gmail_list_labels': {
+      const token = ctx.googleAccessToken?.trim();
+      if (!token) {
+        return finish(false, { ok: false, code: 'GOOGLE_WORKSPACE_AUTH_REQUIRED', error: 'Connect Gmail in the Cortex MCP Catalog first.' }, 'Blocked gmail_list_labels', 'warning');
+      }
+      try {
+        const resp = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/labels', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = (await resp.json()) as {
+          labels?: Array<{ id: string; name: string; type?: string }>;
+          error?: { message?: string };
+        };
+        if (!resp.ok) {
+          return finish(
+            false,
+            { ok: false, status: resp.status, reauth_required: resp.status === 401 || resp.status === 403, error: data.error?.message || `Gmail HTTP ${resp.status}` },
+            `Gmail labels failed (HTTP ${resp.status})`,
+            'warning',
+          );
+        }
+        const labels = data.labels ?? [];
+        return finish(true, { ok: true, live: true, count: labels.length, labels }, `Listed ${labels.length} Gmail label(s)`);
+      } catch (err) {
+        return finish(false, { ok: false, error: err instanceof Error ? err.message : 'Gmail API error' }, 'Gmail labels error');
+      }
+    }
+
+    case 'drive_list_files':
+    case 'drive_search_files': {
+      const token = ctx.googleAccessToken?.trim();
+      if (!token) {
+        return finish(
+          false,
+          {
+            ok: false,
+            code: 'GOOGLE_WORKSPACE_AUTH_REQUIRED',
+            error: 'Connect Google Drive in the Cortex MCP Catalog ("Sign in with Google") and pass the X-Google-Access-Token header.',
+          },
+          `Blocked ${name} — Google Workspace token missing`,
+          'warning',
+        );
+      }
+      const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
+      const pageSize =
+        typeof args['page_size'] === 'number'
+          ? Math.min(50, Math.max(1, Math.round(args['page_size'])))
+          : 20;
+      const qExpr =
+        name === 'drive_search_files' && query
+          ? query.includes('=') || query.includes('contains')
+            ? `${query} and trashed = false`
+            : `name contains '${query.replace(/'/g, "\\'")}' and trashed = false`
+          : query || 'trashed = false';
+      const qs = new URLSearchParams({
+        pageSize: String(pageSize),
+        fields: 'files(id,name,mimeType,size,modifiedTime,webViewLink)',
+        orderBy: 'modifiedTime desc',
+        q: qExpr,
+      });
+      try {
+        const resp = await fetch(`https://www.googleapis.com/drive/v3/files?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = (await resp.json()) as {
+          files?: Array<{
+            id: string;
+            name: string;
+            mimeType: string;
+            size?: string;
+            modifiedTime?: string;
+            webViewLink?: string;
+          }>;
+          error?: { message?: string };
+        };
+        if (!resp.ok) {
+          return finish(
+            false,
+            { ok: false, status: resp.status, reauth_required: resp.status === 401 || resp.status === 403, error: data.error?.message || `Drive HTTP ${resp.status}` },
+            `Drive query failed (HTTP ${resp.status})`,
+            'warning',
+          );
+        }
+        const files = data.files ?? [];
+        return finish(true, { ok: true, live: true, count: files.length, files }, `Listed ${files.length} Google Drive file(s)`);
+      } catch (err) {
+        return finish(false, { ok: false, error: err instanceof Error ? err.message : 'Drive API error' }, 'Drive query error');
+      }
+    }
+
+    case 'drive_get_file_metadata': {
+      const token = ctx.googleAccessToken?.trim();
+      const fileId = typeof args['file_id'] === 'string' ? args['file_id'].trim() : '';
+      if (!token) {
+        return finish(false, { ok: false, code: 'GOOGLE_WORKSPACE_AUTH_REQUIRED', error: 'Connect Google Drive in the Cortex MCP Catalog first.' }, 'Blocked drive_get_file_metadata', 'warning');
+      }
+      if (!fileId) {
+        return finish(false, { ok: false, error: '"file_id" is required.' }, 'Missing file_id');
+      }
+      try {
+        const resp = await fetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size,modifiedTime,createdTime,webViewLink,owners(displayName,emailAddress)`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        const data = (await resp.json()) as Record<string, unknown> & { error?: { message?: string } };
+        if (!resp.ok) {
+          return finish(
+            false,
+            { ok: false, status: resp.status, reauth_required: resp.status === 401 || resp.status === 403, error: data.error?.message || `Drive HTTP ${resp.status}` },
+            `Drive metadata failed (HTTP ${resp.status})`,
+            'warning',
+          );
+        }
+        return finish(true, { ok: true, live: true, file: data }, `Read Drive metadata for ${fileId}`);
+      } catch (err) {
+        return finish(false, { ok: false, error: err instanceof Error ? err.message : 'Drive API error' }, 'Drive metadata error');
+      }
     }
 
     case 'cortex.remove_custom_mcp': {
@@ -2749,6 +3154,41 @@ export async function executeMcpToolCall(
     }
 
     default: {
+      if (name.startsWith('custom.')) {
+        const rest = name.slice('custom.'.length);
+        const dotIdx = rest.indexOf('.');
+        if (dotIdx > 0) {
+          const slug = rest.slice(0, dotIdx);
+          const remoteTool = rest.slice(dotIdx + 1);
+          const customMcp = findCustomMcpBySlug(slug, ctx.firebaseUser?.uid ?? null);
+          if (customMcp) {
+            const invoked = await invokeCustomMcpTool(
+              customMcp,
+              remoteTool,
+              args,
+              (patch) => {
+                updateCustomMcp(customMcp.id, {
+                  oauth: {
+                    ...(customMcp.oauth || {}),
+                    accessToken: patch.accessToken,
+                    refreshToken: patch.refreshToken ?? customMcp.oauth?.refreshToken ?? null,
+                    expiresAt: patch.expiresAt ?? customMcp.oauth?.expiresAt ?? null,
+                  },
+                });
+              },
+            );
+            return finish(
+              invoked.ok,
+              invoked.data,
+              invoked.ok
+                ? `Executed ${customMcp.name} → ${remoteTool}`
+                : `${customMcp.name} → ${remoteTool} failed: ${invoked.error || `HTTP ${invoked.status}`}`,
+              invoked.ok ? 'ok' : 'warning',
+            );
+          }
+        }
+      }
+
       const found = CORTEX_PLATFORM_TOOLS.find((t) => t.name === name);
       if (!found) {
         return finish(false, { error: `Unknown MCP tool: "${name}"` }, `Unknown tool "${name}"`);
@@ -2814,14 +3254,16 @@ export async function handleJsonRpcMessage(
         },
       };
 
-    case 'tools/list':
+    case 'tools/list': {
+      const ctxObj: McpCallContext = typeof context === 'string' ? { source: context } : context;
       return {
         jsonrpc: '2.0',
         id,
         result: {
-          tools: getAllMcpTools(),
+          tools: getAllMcpTools(ctxObj),
         },
       };
+    }
 
     case 'tools/call': {
       const params = body.params || {};

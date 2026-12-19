@@ -29,7 +29,7 @@ function sendJson(res: ServerResponse, status: number, data: unknown) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Google-Access-Token');
   res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate');
   res.end(JSON.stringify(data));
 }
@@ -62,7 +62,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Google-Access-Token');
     res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate');
     res.end();
     return;
@@ -125,6 +125,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       cookieSessionId: getCookie(req.headers.cookie, SESSION_COOKIE_NAME),
       baseUrl,
       firebaseIdToken: rawFirebaseToken,
+      googleAccessToken:
+        typeof req.headers['x-google-access-token'] === 'string'
+          ? req.headers['x-google-access-token'].trim() || null
+          : null,
     };
 
     if (req.method === 'GET') {

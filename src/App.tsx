@@ -32,6 +32,7 @@ import type {
   ActivityEvent,
   AppView,
   BearerTokenMeta,
+  CatalogProviderSecretMeta,
   ChatMessage,
   CustomMcpServer,
   DisposableProject,
@@ -73,7 +74,16 @@ function loadLocal<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
-  const { user, authReady, signingIn, authError, signInWithGoogle, signOutUser, getFreshIdToken } = useFirebaseAuth();
+  const {
+    user,
+    authReady,
+    signingIn,
+    authError,
+    workspaceAccessToken,
+    signInWithGoogle,
+    signOutUser,
+    getFreshIdToken,
+  } = useFirebaseAuth();
   const [activeView, setActiveView] = useState<AppView>(() =>
     window.location.pathname === '/oauth/authorize' ? 'oauth' : 'overview',
   );
@@ -99,6 +109,7 @@ export default function App() {
   const [tools, setTools] = useState<McpToolItem[]>([]);
   const [github, setGithub] = useState<GithubConnectionStatus | null>(null);
   const [vercel, setVercel] = useState<VercelConnectionStatus | null>(null);
+  const [catalogSecrets, setCatalogSecrets] = useState<Record<string, CatalogProviderSecretMeta>>({});
   const [envVars, setEnvVars] = useState<EnvReadinessVar[]>([]);
   const [tokens, setTokens] = useState<BearerTokenMeta[]>([]);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
@@ -305,13 +316,16 @@ export default function App() {
           }
         }
       }
+      if (connRes?.catalog_secrets && typeof connRes.catalog_secrets === 'object') {
+        setCatalogSecrets(connRes.catalog_secrets as Record<string, CatalogProviderSecretMeta>);
+      }
       if (envRes?.variables) setEnvVars(envRes.variables);
       if (tokRes?.tokens) setTokens(tokRes.tokens);
       if (histRes?.events) setEvents(histRes.events);
     } catch (err) {
       console.error('Failed to sync Cortex control plane:', err);
     }
-  }, [getFreshIdToken, mergeDisposableProjects, syncConnectionToFirestore, user]);
+  }, [getFreshIdToken, mergeDisposableProjects, syncConnectionToFirestore, user, workspaceAccessToken]);
 
   useEffect(() => {
     refreshServerState();
@@ -490,6 +504,7 @@ export default function App() {
           disposableProjects={disposableProjects}
           github={github}
           vercel={vercel}
+          catalogSecrets={catalogSecrets}
           envVars={envVars}
           tokens={tokens}
           savedApps={DEFAULT_SAVED_APPS}

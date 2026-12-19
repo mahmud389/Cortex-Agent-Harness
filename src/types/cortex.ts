@@ -17,17 +17,36 @@ export type AppView =
 
 export interface McpServerItem {
   id: string;
+  custom_mcp_id?: string;
   name: string;
   shortName: string;
   category: string;
-  authMode: 'pkce' | 'client_id' | 'bearer_token' | 'workspace_session';
+  authMode:
+    | 'pkce'
+    | 'client_id'
+    | 'bearer_token'
+    | 'workspace_session'
+    | 'google_workspace'
+    | 'firebase_auth'
+    | 'custom_pkce'
+    | 'custom_oauth'
+    | 'custom_bearer'
+    | 'custom_none';
   isPrimary: boolean;
   description: string;
   namespace: string;
   sampleTools: string[];
-  status: 'connected' | 'requires_auth' | 'ready';
+  url?: string;
+  tool_count?: number;
+  status: 'connected' | 'requires_auth' | 'ready' | 'error';
   env_configured: boolean;
   envVarKey?: string;
+}
+
+export interface CatalogProviderSecretMeta {
+  configured: boolean;
+  hint: string;
+  updatedAt: string;
 }
 
 export interface McpToolItem {
@@ -39,6 +58,9 @@ export interface McpToolItem {
     permission: string;
     mutating: boolean;
     requiresApproval: boolean;
+    customMcpId?: string;
+    customMcpName?: string;
+    remoteToolName?: string;
   };
 }
 
@@ -140,14 +162,44 @@ export interface SavedAppItem {
   repo?: string;
 }
 
+export interface CustomMcpOAuthInfo {
+  authorizationServer: string | null;
+  authorizationEndpoint: string | null;
+  tokenEndpoint: string | null;
+  registrationEndpoint: string | null;
+  supportsDcr: boolean;
+  supportsPkceS256: boolean;
+  scopes: string[];
+  clientIdConfigured: boolean;
+  authenticated: boolean;
+  refreshAvailable: boolean;
+  expiresAt: string | null;
+}
+
+export interface CustomMcpDiscoveredTool {
+  name: string;
+  namespacedName: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
 export interface CustomMcpServer {
   id: string;
+  slug?: string;
   name: string;
   url: string;
   authMode: 'none' | 'bearer' | 'oauth' | 'pkce';
+  status?: 'connected' | 'requires_auth' | 'error';
+  lastError?: string | null;
   bearerHint?: string | null;
   description?: string;
   source?: 'app' | 'mcp';
+  oauth?: CustomMcpOAuthInfo | null;
+  serverInfo?: { name?: string; version?: string } | null;
+  toolCount?: number;
+  tools?: CustomMcpDiscoveredTool[];
+  lastSyncedAt?: string | null;
+  lastCheckedAt?: string | null;
   createdAt: string;
 }
 

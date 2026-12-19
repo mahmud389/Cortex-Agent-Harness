@@ -30,7 +30,7 @@ function resolveFirestoreTarget() {
   const databaseId =
     process.env['FIREBASE_DATABASE_ID']?.trim() ||
     cfg.firestoreDatabaseId ||
-    '(default)';
+    'ai-studio-cortex-daa3cef7-bfbd-4fc3-a1a1-b4145fe09831';
   const apiKey =
     process.env['FIREBASE_API_KEY']?.trim() ||
     process.env['VITE_FIREBASE_API_KEY']?.trim() ||

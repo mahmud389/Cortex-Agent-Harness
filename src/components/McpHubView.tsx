@@ -57,6 +57,9 @@ interface McpHubViewProps {
   totalTools: number;
 }
 
+const INPUT_CLASS =
+  'h-9 px-3 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs text-black dark:text-white placeholder:text-neutral-500 focus:outline-none focus:border-black dark:focus:border-neutral-500 transition-colors';
+
 export function McpHubView({
   mcps,
   customMcps,
@@ -321,43 +324,45 @@ export function McpHubView({
   };
 
   const selectedMcpObj = mcps.find((m) => m.id === selectedMcp) || null;
+  const ghExpired = Boolean(github?.token_expired);
+  const ghActive = Boolean(github?.verified && !ghExpired);
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#f8fafc] dark:bg-[#0b0c12] px-5 sm:px-8 py-6">
+    <div className="flex-1 overflow-y-auto bg-white dark:bg-black px-5 sm:px-8 py-6">
       <div className="max-w-5xl mx-auto space-y-6">
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-neutral-200 dark:border-neutral-800">
           <div>
-            <p className="text-[11px] font-mono text-[#8b7cf6] mb-1">
-              Cortex | Development Model Context Protocol Panel
+            <p className="text-[11px] font-mono text-neutral-500 mb-1">
+              Cortex · Model Context Protocol Panel
             </p>
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            <h1 className="text-2xl font-semibold tracking-tight text-black dark:text-white">
               MCP Hub & App Creation
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-              {mcps.length}/16 MCP servers connected · {totalTools} active tools ready for Gemini, ChatGPT, Claude, or any PKCE AI client.
+            <p className="text-xs text-neutral-500 mt-1 tabular-nums">
+              {mcps.length}/16 MCP servers · {totalTools} active tools ready for Gemini, ChatGPT, Claude, or any PKCE AI client.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('chat')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#24283d] text-xs font-medium text-slate-900 dark:text-slate-100 hover:border-[#8b7cf6]/50 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs font-medium text-black dark:text-white hover:border-black dark:hover:border-neutral-500 cursor-pointer whitespace-nowrap transition-colors"
             >
               <MessageSquare size={14} />
               Open Agent Chat
             </button>
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#24283d]">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#fafafa] dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800">
               <div className="text-right hidden sm:block">
-                <div className="text-[11px] font-medium text-slate-900 dark:text-slate-100 leading-tight">
+                <div className="text-[11px] font-medium text-black dark:text-white leading-tight">
                   {userName}
                 </div>
-                <div className="text-[10px] text-slate-500 leading-tight">{userEmail}</div>
+                <div className="text-[10px] text-neutral-500 leading-tight">{userEmail}</div>
               </div>
               <button
                 type="button"
                 onClick={onSignOut}
-                className="text-xs text-slate-400 hover:text-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                className="text-neutral-500 hover:text-black dark:hover:text-white inline-flex items-center gap-1 cursor-pointer"
                 title="Sign out"
               >
                 <LogOut size={13} />
@@ -367,12 +372,12 @@ export function McpHubView({
         </div>
 
         {/* 16 Connected MCP Hub Apps Grid */}
-        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5">
+        <section className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5">
           <div className="flex items-center justify-between gap-4 mb-4">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            <h2 className="text-sm font-semibold text-black dark:text-white">
               Connected MCP Hub Apps (16/16)
             </h2>
-            <span className="text-[11px] text-slate-500">
+            <span className="text-[11px] text-neutral-500">
               Click any app to inspect namespace & status
             </span>
           </div>
@@ -385,18 +390,18 @@ export function McpHubView({
                   key={mcp.id}
                   type="button"
                   onClick={() => setSelectedMcp(active ? null : mcp.id)}
-                  className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                  className={`flex items-center gap-2.5 p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#8b7cf6]/10 border-[#8b7cf6]'
-                      : 'bg-slate-50 dark:bg-[#151826] border-slate-200 dark:border-[#22263a] hover:border-[#8b7cf6]/50'
+                      ? 'bg-neutral-100 dark:bg-neutral-900 border-black dark:border-white'
+                      : 'bg-[#fafafa] dark:bg-black border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600'
                   }`}
                 >
                   <McpIcon id={mcp.id} size={17} />
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                    <div className="text-xs font-medium text-black dark:text-white truncate">
                       {mcp.shortName}
                     </div>
-                    <div className="text-[10.5px] text-slate-500 truncate tabular-nums">
+                    <div className="text-[10.5px] text-neutral-500 truncate tabular-nums">
                       {mcp.isPrimary ? 'Primary · ' : ''}
                       {mcp.sampleTools.length} tool{mcp.sampleTools.length === 1 ? '' : 's'}
                     </div>
@@ -407,18 +412,18 @@ export function McpHubView({
           </div>
 
           {selectedMcpObj && (
-            <div className="mt-4 pt-4 border-t border-slate-200 dark:border-[#212538] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="mt-4 pt-4 border-t border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                <div className="text-xs font-semibold text-black dark:text-white">
                   {selectedMcpObj.name}{' '}
-                  <span className="font-mono text-[#a79bfa] font-normal">
+                  <span className="font-mono text-neutral-500 font-normal">
                     ({selectedMcpObj.namespace})
                   </span>
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                <p className="text-xs text-neutral-600 dark:text-neutral-400 mt-0.5">
                   {selectedMcpObj.description}
                 </p>
-                <div className="text-[11px] font-mono text-slate-500 mt-1.5">
+                <div className="text-[11px] font-mono text-neutral-500 mt-1.5">
                   Auth: {selectedMcpObj.authMode} · Status: {selectedMcpObj.status}
                   {selectedMcpObj.envVarKey ? ` · Env: ${selectedMcpObj.envVarKey}` : ''}
                 </div>
@@ -426,7 +431,7 @@ export function McpHubView({
               <button
                 type="button"
                 onClick={() => onNavigate('explore')}
-                className="px-3 py-1.5 rounded-lg bg-[#8b7cf6] text-white text-xs font-medium cursor-pointer shrink-0"
+                className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer shrink-0"
               >
                 Test in Tool Runtime
               </button>
@@ -435,29 +440,29 @@ export function McpHubView({
         </section>
 
         {/* Backend MCP Server & Auth Tokens */}
-        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-4">
+        <section className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5 space-y-4">
           <div className="flex items-start gap-2.5">
-            <KeyRound size={16} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+            <KeyRound size={16} className="text-black dark:text-white mt-0.5 shrink-0" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              <h2 className="text-sm font-semibold text-black dark:text-white">
                 Backend MCP Server & Account Auth Tokens
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Supports Standard OAuth 2.1 (PKCE S256) for Gemini, ChatGPT, and Claude connectors — or use personal Bearer tokens below for CLI clients.
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Standard OAuth 2.1 (PKCE S256 + refresh_token) for Gemini, ChatGPT, and Claude connectors — or use personal Bearer tokens for CLI clients.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 max-w-md">
-            <code className="flex-1 h-9 px-3 rounded-lg bg-slate-100 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs font-mono text-slate-700 dark:text-slate-300 flex items-center truncate">
+            <code className="flex-1 h-9 px-3 rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-black dark:text-neutral-200 flex items-center truncate">
               {endpointUrl}
             </code>
             <button
               type="button"
               onClick={() => copyText(endpointUrl, 'endpoint')}
-              className="h-9 px-3 rounded-lg bg-slate-100 dark:bg-[#181c2c] border border-slate-200 dark:border-[#262b42] text-slate-700 dark:text-slate-200 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-9 px-3 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-black dark:text-white text-xs inline-flex items-center gap-1.5 cursor-pointer"
             >
-              {copiedKey === 'endpoint' ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+              {copiedKey === 'endpoint' ? <Check size={13} /> : <Copy size={13} />}
               Copy
             </button>
           </div>
@@ -468,12 +473,12 @@ export function McpHubView({
               value={tokenLabel}
               onChange={(e) => setTokenLabel(e.target.value)}
               placeholder="Token label (e.g. Claude Desktop)"
-              className="flex-1 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+              className={`flex-1 ${INPUT_CLASS}`}
             />
             <select
               value={tokenClient}
               onChange={(e) => setTokenClient(e.target.value as 'Claude' | 'Gemini' | 'ChatGPT')}
-              className="h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+              className={INPUT_CLASS}
             >
               <option value="Claude">Claude</option>
               <option value="Gemini">Gemini</option>
@@ -482,7 +487,7 @@ export function McpHubView({
             <button
               type="button"
               onClick={handleCreateToken}
-              className="h-9 px-4 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="h-9 px-4 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
             >
               <Plus size={14} />
               Create Token
@@ -490,19 +495,19 @@ export function McpHubView({
           </div>
 
           {lastIssuedToken && (
-            <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-3 flex items-center justify-between gap-2">
+            <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 p-3 flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[11px] font-medium text-emerald-400">
+                <div className="text-[11px] font-medium text-black dark:text-white">
                   Token issued (copy now — stored hashed on server):
                 </div>
-                <code className="text-[11px] font-mono text-emerald-200 break-all">
+                <code className="text-[11px] font-mono text-neutral-700 dark:text-neutral-300 break-all">
                   {lastIssuedToken}
                 </code>
               </div>
               <button
                 type="button"
                 onClick={() => copyText(lastIssuedToken, 'newtok')}
-                className="px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 text-[11px] cursor-pointer shrink-0"
+                className="px-2.5 py-1 rounded bg-black dark:bg-white text-white dark:text-black text-[11px] font-medium cursor-pointer shrink-0"
               >
                 {copiedKey === 'newtok' ? 'Copied' : 'Copy'}
               </button>
@@ -510,17 +515,17 @@ export function McpHubView({
           )}
 
           {tokens.length > 0 && (
-            <div className="divide-y divide-slate-200 dark:divide-[#212538] border border-slate-200 dark:border-[#212538] rounded-lg">
+            <div className="divide-y divide-neutral-200 dark:divide-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-md">
               {tokens.map((t) => (
                 <div key={t.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
                   <div className="min-w-0">
-                    <span className="font-medium text-slate-900 dark:text-slate-100">{t.label}</span>
-                    <span className="text-slate-500 ml-2 font-mono">{t.prefix} · {t.client}</span>
+                    <span className="font-medium text-black dark:text-white">{t.label}</span>
+                    <span className="text-neutral-500 ml-2 font-mono">{t.prefix} · {t.client}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleRevokeToken(t.id)}
-                    className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
+                    className="text-neutral-500 hover:text-black dark:hover:text-white p-1 cursor-pointer"
                     title="Revoke token"
                   >
                     <Trash2 size={13} />
@@ -539,10 +544,10 @@ export function McpHubView({
                     key={tab}
                     type="button"
                     onClick={() => setConfigTab(tab)}
-                    className={`px-3 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                    className={`px-3 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors ${
                       configTab === tab
-                        ? 'bg-[#8b7cf6]/20 text-[#a79bfa]'
-                        : 'text-slate-500 hover:text-slate-200'
+                        ? 'bg-black dark:bg-white text-white dark:text-black'
+                        : 'text-neutral-500 hover:text-black dark:hover:text-white'
                     }`}
                   >
                     {tab}
@@ -552,29 +557,29 @@ export function McpHubView({
               <button
                 type="button"
                 onClick={() => copyText(configJson, 'cfg')}
-                className="text-[11px] text-slate-400 hover:text-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                className="text-[11px] text-neutral-500 hover:text-black dark:hover:text-white inline-flex items-center gap-1 cursor-pointer"
               >
-                {copiedKey === 'cfg' ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                {copiedKey === 'cfg' ? <Check size={12} /> : <Copy size={12} />}
                 Copy JSON
               </button>
             </div>
-            <pre className="rounded-xl bg-[#090a10] border border-[#1f2336] p-4 text-[11px] font-mono text-slate-300 overflow-x-auto leading-relaxed">
+            <pre className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4 text-[11px] font-mono text-neutral-800 dark:text-neutral-300 overflow-x-auto leading-relaxed">
               {configJson}
             </pre>
           </div>
         </section>
 
         {/* Deployment Accounts (GitHub PKCE & Vercel Client ID) */}
-        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-4">
+        <section className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
-              <ShieldCheck size={16} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+              <ShieldCheck size={16} className="text-black dark:text-white mt-0.5 shrink-0" />
               <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Deployment Accounts (GitHub PKCE & Vercel Client ID)
+                <h2 className="text-sm font-semibold text-black dark:text-white">
+                  Deployment Accounts (GitHub PKCE & Vercel Token)
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Verify GitHub OAuth 2.1 + PKCE S256 consent and Vercel Client ID identity before running deploy tools.
+                <p className="text-xs text-neutral-500">
+                  Live-validated GitHub OAuth 2.1 + PKCE session (with auto-refresh) and Vercel personal access token.
                 </p>
               </div>
             </div>
@@ -582,7 +587,7 @@ export function McpHubView({
               <button
                 type="button"
                 onClick={handleVerifyBoth}
-                className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#181c2c] border border-slate-200 dark:border-[#272c44] text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-xs font-medium text-black dark:text-white inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw size={12} />
                 Verify Both
@@ -590,7 +595,7 @@ export function McpHubView({
               <button
                 type="button"
                 onClick={() => onNavigate('oauth')}
-                className="px-3 py-1.5 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <KeyRound size={12} />
                 OAuth 2.0 Page
@@ -599,29 +604,27 @@ export function McpHubView({
           </div>
 
           {verifyMessage && (
-            <div className="rounded-lg bg-[#8b7cf6]/10 border border-[#8b7cf6]/30 px-3 py-2 text-xs text-[#c4b5fd]">
+            <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 px-3 py-2 text-xs text-black dark:text-white">
               {verifyMessage}
             </div>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {/* GitHub Card */}
-            <div className="rounded-xl bg-slate-50 dark:bg-[#141724] border border-slate-200 dark:border-[#23273a] p-4">
+            <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4">
               <div className="flex items-center gap-2.5 mb-2">
                 <McpIcon id="github" size={16} />
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <div className="text-xs font-semibold text-black dark:text-white flex items-center gap-2">
                     GitHub
-                    <span className="text-[10px] font-mono text-[#a79bfa]">PKCE S256</span>
+                    <span className="text-[10px] font-mono text-neutral-500">PKCE S256</span>
                   </div>
-                  <div
-                    className={`text-[11px] ${
-                      github?.verified ? 'text-emerald-400' : 'text-amber-400'
-                    }`}
-                  >
-                    {github?.verified
-                      ? `Verified · ${github.account || 'pkce-session'}`
-                      : 'PKCE consent required'}
+                  <div className="text-[11px] text-neutral-600 dark:text-neutral-400">
+                    {ghExpired
+                      ? 'Token expired (401) · reconnect to refresh'
+                      : ghActive
+                        ? `Verified · ${github?.account || 'pkce-session'}${github?.refresh_available ? ' · auto-refresh' : ''}`
+                        : 'PKCE consent required'}
                   </div>
                 </div>
               </div>
@@ -629,15 +632,15 @@ export function McpHubView({
                 <button
                   type="button"
                   onClick={() => onNavigate('oauth')}
-                  className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-[#1f2438] text-xs text-slate-800 dark:text-slate-100 hover:bg-[#8b7cf6]/20 cursor-pointer"
+                  className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-xs font-medium text-white dark:text-black hover:bg-neutral-800 dark:hover:bg-neutral-200 cursor-pointer"
                 >
-                  {github?.verified ? 'Re-verify' : 'Connect PKCE'}
+                  {ghActive || ghExpired ? 'Reconnect' : 'Connect PKCE'}
                 </button>
-                {github?.verified && (
+                {(ghActive || ghExpired) && (
                   <button
                     type="button"
                     onClick={() => handleDisconnect('github')}
-                    className="px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400 cursor-pointer"
+                    className="px-3 py-1.5 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer"
                   >
                     Disconnect
                   </button>
@@ -646,21 +649,17 @@ export function McpHubView({
             </div>
 
             {/* Vercel Card */}
-            <div className="rounded-xl bg-slate-50 dark:bg-[#141724] border border-slate-200 dark:border-[#23273a] p-4">
+            <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4">
               <div className="flex items-center gap-2.5 mb-2">
                 <McpIcon id="vercel" size={15} />
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <div className="text-xs font-semibold text-black dark:text-white flex items-center gap-2">
                     Vercel
-                    <span className="text-[10px] font-mono text-[#a79bfa]">
+                    <span className="text-[10px] font-mono text-neutral-500">
                       {vercel?.auth_mode === 'user_token' ? 'Personal Token' : 'VERCEL_TOKEN'}
                     </span>
                   </div>
-                  <div
-                    className={`text-[11px] truncate ${
-                      vercel?.verified ? 'text-emerald-400' : 'text-amber-400'
-                    }`}
-                  >
+                  <div className="text-[11px] truncate text-neutral-600 dark:text-neutral-400">
                     {vercel?.verified
                       ? vercel.account?.username
                         ? `@${vercel.account.username}${vercel.account.email ? ` · ${vercel.account.email}` : ''}`
@@ -673,7 +672,7 @@ export function McpHubView({
                 <button
                   type="button"
                   onClick={() => setShowVercelForm((v) => !v)}
-                  className="px-3 py-1.5 rounded-lg bg-[#7c6cf6] hover:bg-[#6d5ce7] text-xs font-medium text-white cursor-pointer"
+                  className="px-3 py-1.5 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-xs font-medium text-white dark:text-black cursor-pointer"
                 >
                   {vercel?.verified ? 'Switch Token' : 'Set Token'}
                 </button>
@@ -681,7 +680,7 @@ export function McpHubView({
                   <button
                     type="button"
                     onClick={() => handleDisconnect('vercel')}
-                    className="px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400 cursor-pointer"
+                    className="px-3 py-1.5 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer"
                   >
                     Disconnect
                   </button>
@@ -689,26 +688,26 @@ export function McpHubView({
                   <button
                     type="button"
                     onClick={handleVerifyBoth}
-                    className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-[#1f2438] text-xs text-slate-800 dark:text-slate-100 hover:bg-[#8b7cf6]/20 cursor-pointer"
+                    className="px-3 py-1.5 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer"
                   >
                     Check Token
                   </button>
                 )}
               </div>
               {showVercelForm && (
-                <form onSubmit={handleSaveVercelToken} className="mt-3 pt-3 border-t border-slate-200 dark:border-[#23273a] flex flex-col sm:flex-row gap-2">
+                <form onSubmit={handleSaveVercelToken} className="mt-3 pt-3 border-t border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row gap-2">
                   <input
                     type="password"
                     value={vercelTokenInput}
                     onChange={(e) => setVercelTokenInput(e.target.value)}
                     placeholder="Paste your Vercel token..."
                     autoComplete="off"
-                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0c0e16] border border-slate-300 dark:border-[#282d46] text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#8b7cf6]"
+                    className={`flex-1 font-mono ${INPUT_CLASS}`}
                   />
                   <button
                     type="submit"
                     disabled={savingVercel || !vercelTokenInput.trim()}
-                    className="px-3 py-1.5 rounded-lg bg-[#7c6cf6] hover:bg-[#6d5ce7] disabled:opacity-50 text-xs font-medium text-white cursor-pointer shrink-0"
+                    className="px-3 py-1.5 rounded-md bg-black dark:bg-white disabled:opacity-50 text-xs font-medium text-white dark:text-black cursor-pointer shrink-0"
                   >
                     {savingVercel ? 'Verifying...' : 'Save'}
                   </button>
@@ -719,12 +718,12 @@ export function McpHubView({
         </section>
 
         {/* Environment Readiness */}
-        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5">
+        <section className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            <h2 className="text-sm font-semibold text-black dark:text-white">
               Environment Variable Readiness
             </h2>
-            <span className="text-xs font-mono text-slate-500 tabular-nums">
+            <span className="text-xs font-mono text-neutral-500 tabular-nums">
               {envVars.filter((v) => v.configured).length}/{envVars.length} configured
             </span>
           </div>
@@ -732,17 +731,17 @@ export function McpHubView({
             {envVars.map((v) => (
               <div
                 key={v.key}
-                className="rounded-lg bg-slate-50 dark:bg-[#141724] border border-slate-200 dark:border-[#22263a] px-3 py-2 flex items-center justify-between gap-2"
+                className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 px-3 py-2 flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
-                  <div className="text-[11px] font-mono text-slate-800 dark:text-slate-200 truncate">
+                  <div className="text-[11px] font-mono text-black dark:text-neutral-200 truncate">
                     {v.key}
                   </div>
-                  <div className="text-[10px] text-slate-500 truncate">{v.category}</div>
+                  <div className="text-[10px] text-neutral-500 truncate">{v.category}</div>
                 </div>
                 <span
                   className={`text-[10px] font-mono shrink-0 ${
-                    v.configured ? 'text-emerald-400' : v.required ? 'text-amber-400' : 'text-slate-500'
+                    v.configured ? 'text-black dark:text-white font-medium' : 'text-neutral-500'
                   }`}
                 >
                   {v.configured ? 'Set' : v.required ? 'Missing' : 'Optional'}
@@ -753,15 +752,15 @@ export function McpHubView({
         </section>
 
         {/* Custom MCP Servers */}
-        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-4">
+        <section className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5 space-y-4">
           <div className="flex items-start gap-2.5">
-            <Server size={16} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+            <Server size={16} className="text-black dark:text-white mt-0.5 shrink-0" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              <h2 className="text-sm font-semibold text-black dark:text-white">
                 Custom MCP Servers ({customMcps.length})
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Connect any external MCP endpoint with None, Bearer Token, OAuth, or PKCE. AI clients can also add Bearer MCPs via <span className="font-mono text-[#a79bfa]">cortex.add_custom_mcp</span>.
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Connect any external MCP endpoint with None, Bearer Token, OAuth, or PKCE. AI clients can also add Bearer MCPs via <span className="font-mono text-black dark:text-white">cortex.add_custom_mcp</span>.
               </p>
             </div>
           </div>
@@ -772,19 +771,19 @@ export function McpHubView({
               value={customMcpName}
               onChange={(e) => setCustomMcpName(e.target.value)}
               placeholder="Server name"
-              className="sm:col-span-3 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+              className={`sm:col-span-3 ${INPUT_CLASS}`}
             />
             <input
               type="url"
               value={customMcpUrl}
               onChange={(e) => setCustomMcpUrl(e.target.value)}
               placeholder="https://your-mcp.example.com/mcp"
-              className="sm:col-span-4 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+              className={`sm:col-span-4 font-mono ${INPUT_CLASS}`}
             />
             <select
               value={customMcpAuth}
               onChange={(e) => setCustomMcpAuth(e.target.value as 'none' | 'bearer' | 'oauth' | 'pkce')}
-              className="sm:col-span-2 h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+              className={`sm:col-span-2 ${INPUT_CLASS}`}
             >
               <option value="bearer">Bearer</option>
               <option value="pkce">PKCE</option>
@@ -793,7 +792,7 @@ export function McpHubView({
             </select>
             <button
               type="submit"
-              className="sm:col-span-3 h-9 px-3 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="sm:col-span-3 h-9 px-3 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus size={13} />
               Add Custom MCP
@@ -804,37 +803,37 @@ export function McpHubView({
                 value={customMcpToken}
                 onChange={(e) => setCustomMcpToken(e.target.value)}
                 placeholder="Bearer token (stored server-side, masked in UI)"
-                className="sm:col-span-12 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+                className={`sm:col-span-12 font-mono ${INPUT_CLASS}`}
               />
             )}
           </form>
 
           {customMcpMsg && (
-            <div className="rounded-lg bg-[#8b7cf6]/10 border border-[#8b7cf6]/30 px-3 py-2 text-xs text-[#c4b5fd]">
+            <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 px-3 py-2 text-xs text-black dark:text-white">
               {customMcpMsg}
             </div>
           )}
 
           {customMcps.length > 0 && (
-            <div className="divide-y divide-slate-200 dark:divide-[#212538] border border-slate-200 dark:border-[#212538] rounded-lg">
+            <div className="divide-y divide-neutral-200 dark:divide-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-md">
               {customMcps.map((m) => (
                 <div key={m.id} className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
                   <div className="min-w-0">
-                    <div className="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2 truncate">
+                    <div className="font-medium text-black dark:text-white flex items-center gap-2 truncate">
                       <span>{m.name}</span>
-                      <span className="text-[10px] font-mono text-[#a79bfa] uppercase">{m.authMode}</span>
+                      <span className="text-[10px] font-mono text-neutral-500">· {m.authMode}</span>
                       {m.source === 'mcp' && (
-                        <span className="text-[10px] font-mono text-emerald-400">via AI</span>
+                        <span className="text-[10px] font-mono text-neutral-500">· via AI</span>
                       )}
                     </div>
-                    <div className="text-[11px] font-mono text-slate-500 truncate">
+                    <div className="text-[11px] font-mono text-neutral-500 truncate">
                       {m.url}{m.bearerHint ? ` · ${m.bearerHint}` : ''}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleRemoveCustomMcp(m.id)}
-                    className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer shrink-0"
+                    className="text-neutral-500 hover:text-black dark:hover:text-white p-1 cursor-pointer shrink-0"
                     title="Remove custom MCP"
                   >
                     <Trash2 size={13} />
@@ -846,15 +845,15 @@ export function McpHubView({
         </section>
 
         {/* Timed Disposable Projects */}
-        <section className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-4">
+        <section className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5 space-y-4">
           <div className="flex items-start gap-2.5">
-            <Clock size={16} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+            <Clock size={16} className="text-black dark:text-white mt-0.5 shrink-0" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              <h2 className="text-sm font-semibold text-black dark:text-white">
                 Disposable Projects ({disposableProjects.length})
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Timed projects stored with a shareable <span className="font-mono text-[#a79bfa]">/p/:id</span> link (5 minutes minimum, 1 month maximum). Created by AI via <span className="font-mono text-[#a79bfa]">cortex.create_project</span>.
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Timed projects stored with a shareable <span className="font-mono text-black dark:text-white">/p/:id</span> link (5 minutes minimum, 1 month maximum). Created by AI via <span className="font-mono text-black dark:text-white">cortex.create_project</span>.
               </p>
             </div>
           </div>
@@ -865,12 +864,12 @@ export function McpHubView({
               value={newProjName}
               onChange={(e) => setNewProjName(e.target.value)}
               placeholder="Project name (e.g. demo-landing)"
-              className="flex-1 h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#8b7cf6]"
+              className={`flex-1 ${INPUT_CLASS}`}
             />
             <select
               value={newProjTtl}
               onChange={(e) => setNewProjTtl(Number(e.target.value))}
-              className="h-9 px-3 rounded-lg bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#23273a] text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+              className={INPUT_CLASS}
             >
               <option value={5}>5 minutes</option>
               <option value={30}>30 minutes</option>
@@ -881,7 +880,7 @@ export function McpHubView({
             </select>
             <button
               type="submit"
-              className="h-9 px-4 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="h-9 px-4 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Plus size={13} />
               Create Project
@@ -889,7 +888,7 @@ export function McpHubView({
           </form>
 
           {newProjMsg && (
-            <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300 truncate">
+            <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 px-3 py-2 text-xs text-black dark:text-white truncate">
               {newProjMsg}
             </div>
           )}
@@ -902,14 +901,14 @@ export function McpHubView({
                 return (
                   <div
                     key={p.id}
-                    className="rounded-xl bg-slate-50 dark:bg-[#141724] border border-slate-200 dark:border-[#23273a] p-3.5 space-y-2"
+                    className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-3.5 space-y-2"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        <div className="text-xs font-semibold text-black dark:text-white truncate">
                           {p.name}
                         </div>
-                        <div className="text-[10.5px] font-mono text-amber-400">
+                        <div className="text-[10.5px] font-mono text-neutral-500 tabular-nums">
                           {minsLeft >= 1440
                             ? `${Math.floor(minsLeft / 1440)}d left`
                             : minsLeft >= 60
@@ -920,7 +919,7 @@ export function McpHubView({
                       <button
                         type="button"
                         onClick={() => handleDeleteProject(p.id)}
-                        className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer shrink-0"
+                        className="text-neutral-500 hover:text-black dark:hover:text-white p-1 cursor-pointer shrink-0"
                         title="Delete project"
                       >
                         <Trash2 size={13} />
@@ -929,7 +928,7 @@ export function McpHubView({
                     <div className="flex items-center gap-2">
                       <a
                         href={`/p/${p.id}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#8b7cf6] text-white text-[11px] font-medium"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-black dark:bg-white text-white dark:text-black text-[11px] font-medium"
                       >
                         <ExternalLink size={11} />
                         Open
@@ -937,9 +936,9 @@ export function McpHubView({
                       <button
                         type="button"
                         onClick={() => copyText(projectUrl, `prj_${p.id}`)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-200 dark:bg-[#1e2236] text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
                       >
-                        {copiedKey === `prj_${p.id}` ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                        {copiedKey === `prj_${p.id}` ? <Check size={11} /> : <Copy size={11} />}
                         Copy URL
                       </button>
                     </div>
@@ -952,29 +951,29 @@ export function McpHubView({
 
         {/* Saved Account Apps */}
         <section className="space-y-3 pb-6">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+          <h2 className="text-sm font-semibold text-black dark:text-white">
             Saved Account Apps ({savedApps.length})
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {savedApps.map((app) => (
               <div
                 key={app.id}
-                className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-4 flex flex-col justify-between gap-3"
+                className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-4 flex flex-col justify-between gap-3"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <div className="flex items-center gap-2 min-w-0">
                       <McpIcon id="cortex" size={14} />
-                      <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                      <span className="text-xs font-semibold text-black dark:text-white truncate">
                         {app.name}
                       </span>
                     </div>
-                    <span className="text-[10px] font-mono text-slate-500">MCP</span>
+                    <span className="text-[10px] font-mono text-neutral-500">MCP</span>
                   </div>
-                  <p className="text-[11.5px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                  <p className="text-[11.5px] text-neutral-600 dark:text-neutral-400 line-clamp-2">
                     {app.description}
                   </p>
-                  <div className="text-[10.5px] font-mono text-slate-500 mt-2 tabular-nums">
+                  <div className="text-[10.5px] font-mono text-neutral-500 mt-2 tabular-nums">
                     {app.filesCount} files · entry: {app.entry}
                   </div>
                 </div>
@@ -982,28 +981,28 @@ export function McpHubView({
                   <button
                     type="button"
                     onClick={() => onNavigate('files')}
-                    className="px-2.5 py-1 rounded-md bg-[#8b7cf6] text-white text-[11px] font-medium cursor-pointer"
+                    className="px-2.5 py-1 rounded bg-black dark:bg-white text-white dark:text-black text-[11px] font-medium cursor-pointer"
                   >
                     Open
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('explore')}
-                    className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#1a1e2e] border border-slate-200 dark:border-[#272c44] text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer"
+                    className="px-2.5 py-1 rounded bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
                   >
                     Preview
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('oauth')}
-                    className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#1a1e2e] border border-slate-200 dark:border-[#272c44] text-[11px] text-sky-400 cursor-pointer"
+                    className="px-2.5 py-1 rounded bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
                   >
                     Vercel
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('oauth')}
-                    className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#1a1e2e] border border-slate-200 dark:border-[#272c44] text-[11px] text-emerald-400 cursor-pointer"
+                    className="px-2.5 py-1 rounded bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
                   >
                     GitHub
                   </button>

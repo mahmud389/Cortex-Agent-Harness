@@ -62,10 +62,12 @@ const STATE_COOKIE_BASE = {
 app.get('/api/mcp', async (req, res) => {
   const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
+  const cookieSessionId = (req.cookies?.[SESSION_COOKIE_NAME] as string | undefined) ?? null;
   const status = await executeMcpToolCall('cortex.get_platform_status', {}, {
     source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'http-get',
     firebaseUser,
     bearerTokenLabel: bearerMeta?.label ?? null,
+    cookieSessionId,
   });
   res.json(status.data);
 });
@@ -73,10 +75,12 @@ app.get('/api/mcp', async (req, res) => {
 app.post('/api/mcp', async (req, res) => {
   const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
+  const cookieSessionId = (req.cookies?.[SESSION_COOKIE_NAME] as string | undefined) ?? null;
   const result = await handleJsonRpcMessage(req.body || {}, {
     source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'cortex-ui',
     firebaseUser,
     bearerTokenLabel: bearerMeta?.label ?? null,
+    cookieSessionId,
   });
   res.json(result);
 });
@@ -249,6 +253,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': 'Cortex-MCP-Gateway',
       },
       body: new URLSearchParams({
         grant_type: 'authorization_code',
@@ -262,6 +267,9 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 
     const tokenData = (await tokenResp.json()) as {
       access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      refresh_token_expires_in?: number;
       scope?: string;
       error?: string;
     };
@@ -275,6 +283,8 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         headers: {
           Authorization: `Bearer ${tokenData.access_token}`,
           Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'Cortex-MCP-Gateway',
         },
       });
       if (userResp.ok) {
@@ -285,10 +295,20 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       // Non-fatal profile lookup failure
     }
 
+    const now = Date.now();
     const finalScopes = tokenData.scope ? tokenData.scope.split(/[\s,]+/).filter(Boolean) : pending.scopes;
     const sessionId = crypto.randomBytes(32).toString('hex');
     saveOAuthSession(sessionId, {
       accessToken: tokenData.access_token,
+      refreshToken: tokenData.refresh_token,
+      tokenExpiresAt:
+        typeof tokenData.expires_in === 'number' && tokenData.expires_in > 0
+          ? now + tokenData.expires_in * 1000
+          : undefined,
+      refreshTokenExpiresAt:
+        typeof tokenData.refresh_token_expires_in === 'number' && tokenData.refresh_token_expires_in > 0
+          ? now + tokenData.refresh_token_expires_in * 1000
+          : undefined,
       provider: 'github',
       authMethod: 'pkce',
       scopes: finalScopes,
@@ -299,13 +319,13 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       source: 'github-oauth',
       tool: 'github.verify_pkce_connection',
       status: 'ok',
-      summary: `GitHub PKCE OAuth verified for @${login}`,
+      summary: `GitHub PKCE OAuth verified for @${login}${tokenData.refresh_token ? ' (auto-refresh enabled)' : ''}`,
       durationMs: 180,
     });
 
     res.cookie(SESSION_COOKIE_NAME, sessionId, {
       ...BASE_COOKIE_OPTIONS,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: 30 * 24 * 60 * 60 * 1000,
     });
     res.type('html').send(renderOAuthCallbackHtml(true, undefined, { provider: 'github', login, scopes: finalScopes }));
   } catch (err) {

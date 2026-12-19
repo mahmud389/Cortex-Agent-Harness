@@ -71,24 +71,24 @@ export function TerminalView({ files, onRefresh }: TerminalViewProps) {
   };
 
   return (
-    <div className="flex-1 flex flex-col h-screen bg-[#f8fafc] dark:bg-[#0b0c12] px-5 sm:px-8 py-6 overflow-hidden">
+    <div className="flex-1 flex flex-col h-screen bg-white dark:bg-black px-5 sm:px-8 py-6 overflow-hidden">
       <div className="max-w-5xl w-full mx-auto flex flex-col flex-1 min-h-0 space-y-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+        <div className="pb-2 border-b border-neutral-200 dark:border-neutral-800">
+          <h1 className="text-2xl font-semibold tracking-tight text-black dark:text-white">
             Sandbox Terminal
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+          <p className="text-xs text-neutral-500 mt-1 tabular-nums">
             Virtual safe shell bound directly to your Cortex session workspace ({files.length} files).
           </p>
           <div className="flex items-center gap-2 mt-3">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#23273a] text-xs font-mono text-slate-300">
-              <Folder size={13} className="text-[#8b7cf6]" />
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#fafafa] dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-black dark:text-neutral-200">
+              <Folder size={13} />
               /workspace
             </div>
             <button
               type="button"
               onClick={() => setLines([])}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#23273a] text-xs text-slate-400 hover:text-slate-100 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
             >
               <RotateCcw size={13} />
               Clear
@@ -103,20 +103,20 @@ export function TerminalView({ files, onRefresh }: TerminalViewProps) {
               key={cmd}
               type="button"
               onClick={() => runCommand(cmd)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#23273a] text-[11px] font-mono text-slate-700 dark:text-slate-300 hover:border-[#8b7cf6]/60 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#fafafa] dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-[11px] font-mono text-neutral-700 dark:text-neutral-300 hover:border-black dark:hover:border-neutral-500 cursor-pointer transition-colors"
             >
-              <Play size={10} className="text-[#8b7cf6]" />
+              <Play size={10} />
               {cmd}
             </button>
           ))}
         </div>
 
         {/* Terminal Window */}
-        <div className="flex-1 min-h-0 flex flex-col rounded-xl bg-[#07080d] border border-[#1f2336] overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-[#1c2032] flex items-center justify-between text-[11px] font-mono text-slate-500">
+        <div className="flex-1 min-h-0 flex flex-col rounded-lg bg-[#050505] border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-neutral-800 flex items-center justify-between text-[11px] font-mono text-neutral-500">
             <div className="inline-flex items-center gap-2">
-              <TerminalIcon size={12} className="text-[#8b7cf6]" />
-              <span className="text-slate-300">cortex-sandbox</span>
+              <TerminalIcon size={12} className="text-white" />
+              <span className="text-neutral-200">cortex-sandbox</span>
               <span>·</span>
               <span>MCP Diagnostics</span>
             </div>
@@ -124,22 +124,22 @@ export function TerminalView({ files, onRefresh }: TerminalViewProps) {
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 font-mono text-xs space-y-3">
-            <div className="text-slate-400">
-              <div className="text-emerald-400 mb-1">Cortex Sandbox Shell initialized.</div>
+            <div className="text-neutral-400">
+              <div className="text-white mb-1">Cortex Sandbox Shell initialized.</div>
               <div>
-                Try <span className="text-[#a79bfa]">ls -la</span>,{' '}
-                <span className="text-[#a79bfa]">mcp status</span>,{' '}
-                <span className="text-[#a79bfa]">verify</span>, or{' '}
-                <span className="text-[#a79bfa]">help</span>.
+                Try <span className="text-neutral-200">ls -la</span>,{' '}
+                <span className="text-neutral-200">mcp status</span>,{' '}
+                <span className="text-neutral-200">verify</span>, or{' '}
+                <span className="text-neutral-200">help</span>.
               </div>
             </div>
 
             {lines.map((line) => (
               <div key={line.id} className="space-y-1">
-                <div className="text-[#a79bfa]">
-                  cortex:~$ <span className="text-slate-100">{line.cmd}</span>
+                <div className="text-neutral-400">
+                  cortex:~$ <span className="text-white">{line.cmd}</span>
                 </div>
-                <pre className="text-slate-300 whitespace-pre-wrap leading-relaxed pl-2">
+                <pre className="text-neutral-300 whitespace-pre-wrap leading-relaxed pl-2">
                   {line.output}
                 </pre>
               </div>
@@ -151,19 +151,19 @@ export function TerminalView({ files, onRefresh }: TerminalViewProps) {
               e.preventDefault();
               runCommand(command);
             }}
-            className="px-3 py-2.5 border-t border-[#1c2032] flex items-center gap-2"
+            className="px-3 py-2.5 border-t border-neutral-800 flex items-center gap-2"
           >
-            <span className="font-mono text-xs text-[#a79bfa] shrink-0">cortex:~$</span>
+            <span className="font-mono text-xs text-neutral-400 shrink-0">cortex:~$</span>
             <input
               type="text"
               value={command}
               onChange={(e) => setCommand(e.target.value)}
               placeholder="Enter command..."
-              className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none"
+              className="flex-1 bg-transparent font-mono text-xs text-white placeholder:text-neutral-600 focus:outline-none"
             />
             <button
               type="submit"
-              className="px-3 py-1 rounded-md bg-[#1e2236] hover:bg-[#8b7cf6] text-slate-200 hover:text-white text-[11px] font-mono transition-colors cursor-pointer"
+              className="px-3 py-1 rounded bg-white hover:bg-neutral-200 text-black text-[11px] font-mono font-medium transition-colors cursor-pointer"
             >
               Run ↵
             </button>

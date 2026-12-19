@@ -95,23 +95,27 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
 
   if (loading) {
     return (
-      <div className="min-h-screen w-screen bg-[#090a10] text-slate-200 flex items-center justify-center">
-        <div className="text-xs font-mono text-slate-400">Loading project {projectId}...</div>
+      <div className="min-h-screen w-screen vercel-grid-bg bg-black text-neutral-300 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-4">
+          <CortexLogo size="lg" animated pulse showText={false} />
+          <div className="w-32 h-[2px] rounded-full bg-neutral-800 cortex-splash-progress" />
+          <div className="text-[11px] font-mono text-neutral-500">Loading project {projectId}...</div>
+        </div>
       </div>
     );
   }
 
   if (isNowExpired || notFound || !project) {
     return (
-      <div className="min-h-screen w-screen bg-[#090a10] text-slate-200 flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl bg-[#11131e] border border-[#24283e] p-6 text-center space-y-4">
-          <div className="flex justify-center">
-            <CortexLogo size="md" showText={false} />
+      <div className="min-h-screen w-screen vercel-grid-bg bg-black text-[#ededed] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl bg-[#0a0a0a] border border-neutral-800 p-6 text-center space-y-4">
+          <div className="flex justify-center pt-1">
+            <CortexLogo size="lg" animated pulse showText={false} />
           </div>
-          <h1 className="text-base font-semibold text-white">
+          <h1 className="text-base font-semibold tracking-[-0.02em] text-white">
             {isNowExpired ? 'Disposable Project Expired' : 'Project Not Found'}
           </h1>
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-xs text-neutral-400 leading-relaxed">
             {isNowExpired
               ? `This timed project (${projectId}) reached its expiration limit and is no longer available.`
               : `No active disposable project matches "${projectId}". It may have expired or been deleted.`}
@@ -119,7 +123,7 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
           <button
             type="button"
             onClick={onGoHome}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white hover:bg-neutral-200 text-black text-xs font-medium cursor-pointer transition-colors"
           >
             <ArrowLeft size={13} />
             Back to Cortex
@@ -132,21 +136,21 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
   const activeFile = project.files[selectedFile] || null;
 
   return (
-    <div className="min-h-screen h-screen w-screen bg-[#090a10] text-slate-100 flex flex-col overflow-hidden">
-      <header className="h-14 px-4 sm:px-6 border-b border-[#1e2236] bg-[#0e1018] flex items-center justify-between gap-3 shrink-0">
+    <div className="min-h-screen h-screen w-screen bg-black text-[#ededed] flex flex-col overflow-hidden">
+      <header className="h-14 px-4 sm:px-6 border-b border-neutral-800 bg-[#050505] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onGoHome}
-            className="p-1.5 rounded-lg bg-[#171a2b] border border-[#262b42] text-slate-300 hover:text-white cursor-pointer shrink-0"
+            className="p-1.5 rounded-lg bg-[#0a0a0a] border border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-600 cursor-pointer shrink-0 transition-colors"
             title="Back to Cortex"
           >
             <ArrowLeft size={14} />
           </button>
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-white truncate">{project.name}</div>
-            <div className="text-[10.5px] font-mono text-slate-400 flex items-center gap-2 truncate">
-              <span className="inline-flex items-center gap-1 text-amber-400">
+            <div className="text-sm font-semibold tracking-[-0.02em] text-white truncate">{project.name}</div>
+            <div className="text-[10.5px] font-mono text-neutral-500 flex items-center gap-2 truncate">
+              <span className="inline-flex items-center gap-1 text-neutral-300">
                 <Clock size={10} />
                 {formatRemaining(project.expiresAt)}
               </span>
@@ -160,8 +164,10 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
             <button
               type="button"
               onClick={() => setTab('preview')}
-              className={`px-2.5 py-1.5 rounded-lg text-xs cursor-pointer ${
-                tab === 'preview' ? 'bg-[#8b7cf6] text-white' : 'bg-[#171a2b] text-slate-300'
+              className={`px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                tab === 'preview'
+                  ? 'bg-white text-black font-medium'
+                  : 'bg-[#0a0a0a] border border-neutral-800 text-neutral-300 hover:text-white'
               }`}
             >
               Preview
@@ -171,8 +177,10 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
             <button
               type="button"
               onClick={() => setTab('files')}
-              className={`px-2.5 py-1.5 rounded-lg text-xs cursor-pointer inline-flex items-center gap-1 ${
-                tab === 'files' ? 'bg-[#8b7cf6] text-white' : 'bg-[#171a2b] text-slate-300'
+              className={`px-2.5 py-1.5 rounded-lg text-xs cursor-pointer inline-flex items-center gap-1 transition-colors ${
+                tab === 'files'
+                  ? 'bg-white text-black font-medium'
+                  : 'bg-[#0a0a0a] border border-neutral-800 text-neutral-300 hover:text-white'
               }`}
             >
               <FileCode2 size={12} />
@@ -182,9 +190,9 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
           <button
             type="button"
             onClick={copyLink}
-            className="px-2.5 py-1.5 rounded-lg bg-[#171a2b] border border-[#282d46] text-xs text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg bg-[#0a0a0a] border border-neutral-800 hover:border-neutral-600 text-xs text-neutral-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
-            {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+            {copied ? <Check size={12} className="text-white" /> : <Copy size={12} />}
             <span className="hidden sm:inline">{copied ? 'Copied' : 'Copy Link'}</span>
           </button>
         </div>
@@ -200,41 +208,41 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
           />
         ) : project.files.length > 0 ? (
           <div className="flex-1 flex min-h-0">
-            <aside className="w-56 border-r border-[#1e2236] bg-[#0e1018] p-3 overflow-y-auto space-y-1 shrink-0 hidden sm:block">
+            <aside className="w-56 border-r border-neutral-800 bg-[#050505] p-3 overflow-y-auto space-y-1 shrink-0 hidden sm:block">
               {project.files.map((f, idx) => (
                 <button
                   key={f.path}
                   type="button"
                   onClick={() => setSelectedFile(idx)}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs font-mono truncate cursor-pointer ${
+                  className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs font-mono truncate cursor-pointer transition-colors ${
                     selectedFile === idx
-                      ? 'bg-[#8b7cf6]/20 text-[#c4b5fd]'
-                      : 'text-slate-400 hover:bg-[#171a2b] hover:text-slate-200'
+                      ? 'bg-neutral-900 text-white font-medium'
+                      : 'text-neutral-500 hover:bg-neutral-900/50 hover:text-neutral-200'
                   }`}
                 >
                   {f.path}
                 </button>
               ))}
             </aside>
-            <div className="flex-1 overflow-auto p-4 bg-[#090a10]">
+            <div className="flex-1 overflow-auto p-4 bg-black">
               {activeFile ? (
                 <div className="space-y-2">
-                  <div className="text-xs font-mono text-[#a79bfa]">{activeFile.path}</div>
-                  <pre className="text-xs font-mono text-slate-200 whitespace-pre-wrap break-words bg-[#11131e] border border-[#22263c] rounded-xl p-4">
+                  <div className="text-xs font-mono text-white">{activeFile.path}</div>
+                  <pre className="text-xs font-mono text-neutral-200 whitespace-pre-wrap break-words bg-[#0a0a0a] border border-neutral-800 rounded-xl p-4">
                     {activeFile.content}
                   </pre>
                 </div>
               ) : (
-                <div className="text-xs text-slate-400">No files in this project.</div>
+                <div className="text-xs text-neutral-500">No files in this project.</div>
               )}
             </div>
           </div>
         ) : (
           <div className="flex-1 flex items-center justify-center p-6">
             <div className="max-w-md text-center space-y-2">
-              <Trash2 size={20} className="mx-auto text-slate-500" />
+              <Trash2 size={20} className="mx-auto text-neutral-600" />
               <div className="text-sm font-medium text-white">{project.name}</div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-neutral-400">
                 {project.description || 'Disposable project created via Cortex MCP.'}
               </p>
             </div>

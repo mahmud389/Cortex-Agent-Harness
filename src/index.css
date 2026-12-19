@@ -3,38 +3,47 @@
 
 @layer base {
   :root {
-    --cortex-canvas: #f8fafc;
-    --cortex-sidebar: #f1f5f9;
+    --cortex-canvas: #ffffff;
+    --cortex-sidebar: #fafafa;
     --cortex-surface: #ffffff;
-    --cortex-surface-hover: #f1f5f9;
-    --cortex-border: #e2e8f0;
-    --cortex-text: #0f172a;
-    --cortex-text-secondary: #475569;
-    --cortex-text-muted: #64748b;
-    --cortex-accent: #7c6bf0;
-    --cortex-accent-hover: #6c5ce7;
+    --cortex-surface-subtle: #fafafa;
+    --cortex-surface-hover: #f5f5f5;
+    --cortex-border: #eaeaea;
+    --cortex-border-strong: #d4d4d4;
+    --cortex-text: #000000;
+    --cortex-text-secondary: #525252;
+    --cortex-text-muted: #737373;
+    --cortex-btn-primary: #000000;
+    --cortex-btn-primary-hover: #171717;
+    --cortex-btn-primary-ink: #ffffff;
   }
 
   .dark {
-    --cortex-canvas: #0b0c12;
-    --cortex-sidebar: #0e1018;
-    --cortex-surface: #131520;
-    --cortex-surface-hover: #191c2b;
-    --cortex-border: #212536;
-    --cortex-text: #f1f5f9;
-    --cortex-text-secondary: #94a3b8;
-    --cortex-text-muted: #64748b;
-    --cortex-accent: #8b7cf6;
-    --cortex-accent-hover: #9d90fa;
+    --cortex-canvas: #000000;
+    --cortex-sidebar: #0a0a0a;
+    --cortex-surface: #0a0a0a;
+    --cortex-surface-subtle: #0f0f0f;
+    --cortex-surface-hover: #171717;
+    --cortex-border: #222222;
+    --cortex-border-strong: #333333;
+    --cortex-text: #ededed;
+    --cortex-text-secondary: #a1a1a1;
+    --cortex-text-muted: #737373;
+    --cortex-btn-primary: #ffffff;
+    --cortex-btn-primary-hover: #e5e5e5;
+    --cortex-btn-primary-ink: #000000;
   }
 
   html {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     scroll-behavior: smooth;
+    font-feature-settings: "rlig" 1, "calt" 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   code, pre, .font-mono {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   body {
@@ -43,18 +52,164 @@
   }
 }
 
-.cortex-orb {
-  background: radial-gradient(circle at 38% 32%, #ffffff 0%, #ede9fe 32%, #c4b5fd 68%, #8b7cf6 100%);
-  box-shadow:
-    0 0 42px 8px rgba(139, 124, 246, 0.35),
-    0 0 90px 18px rgba(124, 58, 237, 0.2);
-}
-
+/* Specular monochrome Cortex logo mark */
 .cortex-logo-mark {
-  background: linear-gradient(135deg, #c4b5fd 0%, #8b7cf6 55%, #7c3aed 100%);
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(145deg, #171717 0%, #000000 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
-/* Subtle custom scrollbars for dark control plane */
+.dark .cortex-logo-mark {
+  background: linear-gradient(145deg, #ffffff 0%, #d4d4d8 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 0 22px -6px rgba(255, 255, 255, 0.38);
+}
+
+.cortex-logo-mark::after {
+  content: '';
+  position: absolute;
+  inset: -40%;
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 65%
+  );
+  transform: translateX(-110%) rotate(8deg);
+  pointer-events: none;
+}
+
+.dark .cortex-logo-mark::after {
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(0, 0, 0, 0.16) 50%,
+    transparent 65%
+  );
+}
+
+.cortex-logo-mark:hover::after {
+  animation: cortex-sheen 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.cortex-logo-animated::after {
+  animation: cortex-sheen 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.cortex-logo-glyph {
+  position: relative;
+  z-index: 1;
+}
+
+.cortex-logo-animated .cortex-logo-glyph {
+  animation: cortex-glyph-breathe 3.2s ease-in-out infinite;
+}
+
+.cortex-logo-halo {
+  position: absolute;
+  inset: -8px;
+  border-radius: 16px;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  pointer-events: none;
+  animation: cortex-ring-pulse 2.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.dark .cortex-logo-halo {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.cortex-logo-halo-delay {
+  animation-delay: 1.3s;
+}
+
+.cortex-splash-progress {
+  position: relative;
+  overflow: hidden;
+}
+
+.cortex-splash-progress::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, #000000, transparent);
+  animation: cortex-bar-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.dark .cortex-splash-progress::after {
+  background: linear-gradient(90deg, transparent, #ffffff, transparent);
+}
+
+@keyframes cortex-sheen {
+  0% { transform: translateX(-120%) rotate(8deg); }
+  55% { transform: translateX(120%) rotate(8deg); }
+  100% { transform: translateX(120%) rotate(8deg); }
+}
+
+@keyframes cortex-glyph-breathe {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.08); opacity: 0.86; }
+}
+
+@keyframes cortex-ring-pulse {
+  0% { transform: scale(0.92); opacity: 0.7; }
+  100% { transform: scale(1.48); opacity: 0; }
+}
+
+@keyframes cortex-bar-slide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(260%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cortex-logo-animated::after,
+  .cortex-logo-animated .cortex-logo-glyph,
+  .cortex-logo-halo,
+  .cortex-splash-progress::after,
+  .cortex-logo-mark:hover::after {
+    animation: none !important;
+  }
+}
+
+/* Subtle glossy sheen for shiny icon tiles */
+.cortex-icon-shine {
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.dark .cortex-icon-shine {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 2px 10px -4px rgba(0, 0, 0, 0.8);
+}
+
+.cortex-icon-shine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.18) 0%, transparent 45%, transparent 100%);
+  pointer-events: none;
+}
+
+/* Subtle monochrome gradient surface accents */
+.vercel-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(0, 0, 0, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
+  background-size: 64px 64px;
+}
+
+.dark .vercel-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+  background-size: 64px 64px;
+}
+
+/* Crisp hairline scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -65,10 +220,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(115, 115, 115, 0.25);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
+  background: rgba(115, 115, 115, 0.45);
 }

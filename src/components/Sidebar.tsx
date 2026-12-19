@@ -67,10 +67,10 @@ export function Sidebar({
     <aside
       className={`${
         !isMobileDrawer && collapsed ? 'w-[68px]' : 'w-[248px]'
-      } shrink-0 bg-[#f1f5f9] dark:bg-[#0e1018] border-r border-slate-200 dark:border-[#1e2235] flex flex-col h-full transition-all duration-200 select-none`}
+      } shrink-0 bg-[#fafafa] dark:bg-[#0a0a0a] border-r border-neutral-200 dark:border-neutral-800 flex flex-col h-full transition-all duration-200 select-none`}
     >
       {/* Top Brand */}
-      <div className="px-4 h-14 flex items-center justify-between border-b border-transparent">
+      <div className="px-4 h-14 flex items-center justify-between border-b border-neutral-200/70 dark:border-neutral-900">
         <button
           type="button"
           onClick={() => handleSelect('chat')}
@@ -83,7 +83,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-[#191d2e] transition-colors cursor-pointer"
+            className="p-1.5 rounded-md text-neutral-500 hover:text-black dark:hover:text-white hover:bg-neutral-200/60 dark:hover:bg-neutral-900 transition-colors cursor-pointer"
             aria-label="Close navigation menu"
           >
             <X size={16} />
@@ -93,7 +93,7 @@ export function Sidebar({
             <button
               type="button"
               onClick={onToggleCollapse}
-              className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#191d2e] transition-colors cursor-pointer"
+              className="p-1.5 rounded-md text-neutral-500 hover:text-black dark:hover:text-white hover:bg-neutral-200/60 dark:hover:bg-neutral-900 transition-colors cursor-pointer"
               title="Collapse sidebar"
             >
               <PanelLeftClose size={16} />
@@ -103,16 +103,16 @@ export function Sidebar({
       </div>
 
       {/* Primary Action */}
-      <div className="px-3 pt-1 pb-2">
+      <div className="px-3 pt-3 pb-2">
         <button
           type="button"
           onClick={() => {
             onNewChat();
             onCloseMobile();
           }}
-          className="w-full h-9 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-sm font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+          className="w-full h-9 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >
-          <Plus size={16} strokeWidth={2.2} />
+          <Plus size={15} strokeWidth={2.2} />
           {(isMobileDrawer || !collapsed) && <span className="whitespace-nowrap">New chat</span>}
         </button>
       </div>
@@ -122,17 +122,17 @@ export function Sidebar({
         <div className="px-3 pb-3">
           <div className="relative">
             <Search
-              size={14}
-              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none"
+              size={13}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-500 pointer-events-none"
             />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Search chats"
-              className="w-full h-8 pl-8 pr-9 rounded-lg bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#22263a] text-xs text-slate-900 dark:text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-[#8b7cf6]"
+              className="w-full h-8 pl-8 pr-9 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs text-black dark:text-[#ededed] placeholder:text-neutral-500 focus:outline-none focus:border-black dark:focus:border-neutral-500 transition-colors"
             />
-            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-500 pointer-events-none">
+            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-neutral-500 pointer-events-none">
               ⌘K
             </span>
           </div>
@@ -150,13 +150,13 @@ export function Sidebar({
               type="button"
               onClick={() => handleSelect(item.id)}
               title={item.label}
-              className={`w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`w-full h-9 px-2.5 rounded-md flex items-center gap-2.5 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 active
-                  ? 'bg-slate-200/80 dark:bg-[#191d2e] text-slate-900 dark:text-white'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-[#151826] hover:text-slate-900 dark:hover:text-slate-100'
+                  ? 'bg-neutral-200/70 dark:bg-neutral-900 text-black dark:text-white'
+                  : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900/60 hover:text-black dark:hover:text-white'
               }`}
             >
-              <Icon size={16} className="shrink-0" />
+              <Icon size={15} className="shrink-0" />
               {(isMobileDrawer || !collapsed) && <span>{item.label}</span>}
             </button>
           );
@@ -165,25 +165,25 @@ export function Sidebar({
         {(isMobileDrawer || !collapsed) && (
           <div className="pt-5 px-2.5 space-y-3">
             <div>
-              <div className="text-[11px] font-medium text-slate-500 mb-1">Today</div>
+              <div className="text-[11px] font-medium text-neutral-500 mb-1">Today</div>
               <button
                 type="button"
                 onClick={() => handleSelect('chat')}
                 className={`w-full text-left px-2 py-1.5 rounded-md text-xs truncate cursor-pointer transition-colors ${
                   activeView === 'chat'
-                    ? 'bg-slate-200/80 dark:bg-[#181c2c] text-slate-900 dark:text-slate-100 font-medium'
-                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-[#151826]'
+                    ? 'bg-neutral-200/70 dark:bg-neutral-900 text-black dark:text-white font-medium'
+                    : 'text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900/60'
                 }`}
               >
                 New chat
               </button>
             </div>
             <div>
-              <div className="text-[11px] font-medium text-slate-500 mb-1">7 days</div>
+              <div className="text-[11px] font-medium text-neutral-500 mb-1">7 days</div>
               <button
                 type="button"
                 onClick={() => handleSelect('hub')}
-                className="w-full text-left px-2 py-1.5 rounded-md text-xs text-slate-500 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-[#151826] truncate cursor-pointer transition-colors"
+                className="w-full text-left px-2 py-1.5 rounded-md text-xs text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900/60 truncate cursor-pointer transition-colors"
               >
                 MCP Gateway Setup
               </button>
@@ -193,26 +193,26 @@ export function Sidebar({
       </nav>
 
       {/* Footer User Row */}
-      <div className="p-3 border-t border-slate-200 dark:border-[#1e2235] flex items-center justify-between gap-2">
+      <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2">
         {(isMobileDrawer || !collapsed) && (
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#8b7cf6] to-[#4f46e5] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+            <div className="w-7 h-7 rounded-full bg-black dark:bg-white text-white dark:text-black text-[11px] font-semibold flex items-center justify-center shrink-0">
               {userName.slice(0, 2).toUpperCase()}
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+              <div className="text-xs font-medium text-black dark:text-white truncate">
                 {userName}
               </div>
-              <div className="text-[11px] text-slate-500 truncate">{userEmail}</div>
+              <div className="text-[11px] text-neutral-500 truncate">{userEmail}</div>
             </div>
           </div>
         )}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           {!isMobileDrawer && collapsed && (
             <button
               type="button"
               onClick={onToggleCollapse}
-              className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-[#191d2e] cursor-pointer"
+              className="p-1.5 rounded-md text-neutral-500 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 cursor-pointer"
               title="Expand sidebar"
             >
               <PanelLeftClose size={15} className="rotate-180" />
@@ -221,7 +221,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onSignOut}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-[#191d2e] transition-colors cursor-pointer"
+            className="p-1.5 rounded-md text-neutral-500 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors cursor-pointer"
             title="Sign Out"
           >
             <LogOut size={14} />
@@ -229,7 +229,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-[#191d2e] transition-colors cursor-pointer"
+            className="p-1.5 rounded-md text-neutral-500 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors cursor-pointer"
             title="Toggle theme"
           >
             {isDark ? <Sun size={14} /> : <Moon size={14} />}
@@ -241,14 +241,12 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop Sidebar */}
       <div className="hidden md:flex h-screen shrink-0">{sidebarContent(false)}</div>
 
-      {/* Mobile Slide-Over Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 md:hidden flex">
           <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
             onClick={onCloseMobile}
             aria-hidden="true"
           />

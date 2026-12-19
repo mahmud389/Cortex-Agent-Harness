@@ -233,14 +233,12 @@ export default function App() {
       if (Array.isArray(projRes?.projects)) setDisposableProjects(projRes.projects);
       if (toolsRes.result?.tools) setTools(toolsRes.result.tools);
       if (connRes?.github) {
-        setGithub((prev) =>
-          connRes.github.verified
-            ? connRes.github
-            : prev?.verified
-              ? prev
-              : connRes.github,
-        );
-        if (connRes.github.verified) {
+        setGithub((prev) => {
+          if (connRes.github.token_expired) return connRes.github;
+          if (connRes.github.verified) return connRes.github;
+          return prev?.verified && !prev?.token_expired ? prev : connRes.github;
+        });
+        if (connRes.github.verified && !connRes.github.token_expired) {
           void syncConnectionToFirestore(
             'github',
             'pkce',
@@ -331,10 +329,18 @@ export default function App() {
   // Prevent flash of landing or workspace before Firebase auth resolves
   if (!authReady) {
     return (
-      <div className="min-h-screen w-screen bg-[#0b0c12] flex items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-10 h-10 rounded-full cortex-orb" />
-          <p className="text-xs font-mono text-slate-400">Initializing Cortex Auth...</p>
+      <div className="min-h-screen w-screen vercel-grid-bg bg-white dark:bg-black flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-5">
+          <CortexLogo size="xl" animated pulse showText={false} />
+          <div className="flex flex-col items-center gap-2">
+            <span className="text-sm font-semibold tracking-[-0.02em] text-black dark:text-white">
+              Cortex
+            </span>
+            <div className="w-36 h-[2px] rounded-full bg-neutral-200 dark:bg-neutral-800 cortex-splash-progress" />
+            <p className="text-[11px] font-mono text-neutral-500 mt-0.5">
+              Initializing workspace...
+            </p>
+          </div>
         </div>
       </div>
     );
@@ -369,7 +375,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#f8fafc] dark:bg-[#0b0c12]">
+    <div className="flex h-screen w-screen overflow-hidden bg-white dark:bg-black text-black dark:text-[#ededed]">
       <Sidebar
         activeView={activeView}
         onSelectView={setActiveView}
@@ -395,11 +401,11 @@ export default function App() {
 
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
         {/* Mobile Header Bar with Minimizable Menu Toggle */}
-        <div className="md:hidden h-12 px-4 border-b border-slate-200 dark:border-[#1e2235] bg-[#f1f5f9] dark:bg-[#0e1018] flex items-center justify-between shrink-0">
+        <div className="md:hidden h-12 px-4 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between shrink-0">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
-            className="p-1.5 -ml-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#191d2e] cursor-pointer"
+            className="p-1.5 -ml-1.5 rounded-md text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-900 cursor-pointer"
             aria-label="Open navigation menu"
           >
             <Menu size={18} />
@@ -408,7 +414,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveView('oauth')}
-            className="text-[11px] font-mono text-[#a79bfa] cursor-pointer"
+            className="text-[11px] font-mono text-black dark:text-white underline underline-offset-4 cursor-pointer"
           >
             OAuth
           </button>

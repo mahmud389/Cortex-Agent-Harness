@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 
 const STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 1000;
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 5000;
 const MAX_HISTORY_EVENTS = 150;
 
@@ -63,6 +64,9 @@ interface PendingOAuthState {
 
 interface SessionEntry {
   accessToken: string;
+  refreshToken?: string;
+  tokenExpiresAt?: number;
+  refreshTokenExpiresAt?: number;
   provider: string;
   authMethod: 'pkce';
   scopes: string[];
@@ -196,6 +200,11 @@ function getDeterministicPkceKey(): Buffer {
     process.env['PKCE_STATE_SECRET']?.trim() ||
     process.env['MCP_SIGNING_SECRET']?.trim() ||
     process.env['GITHUB_CLIENT_SECRET']?.trim() ||
+    process.env['VERCEL_TOKEN']?.trim() ||
+    process.env['GITHUB_CLIENT_ID']?.trim() ||
+    process.env['FIREBASE_PROJECT_ID']?.trim() ||
+    process.env['VITE_FIREBASE_PROJECT_ID']?.trim() ||
+    process.env['APP_URL']?.trim() ||
     getPkceSecret();
   return crypto.createHash('sha256').update(`cortex-pkce:${material}`, 'utf8').digest();
 }
@@ -307,6 +316,9 @@ export interface PkceAccessTokenClaims {
   githubLogin?: string | null;
   vercelUsername?: string | null;
   githubToken?: string | null;
+  githubRefreshToken?: string | null;
+  githubTokenExpiresAt?: number | null;
+  githubRefreshTokenExpiresAt?: number | null;
   vercelToken?: string | null;
   exp: number;
 }
@@ -319,6 +331,57 @@ export function createPkceAccessToken(claims: Omit<PkceAccessTokenClaims, 'exp'>
   const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `ctx_pkce_${base64UrlEncode(iv)}.${base64UrlEncode(tag)}.${base64UrlEncode(encrypted)}`;
+}
+
+export function createPkceRefreshToken(claims: Omit<PkceAccessTokenClaims, 'exp'>, ttlMs = REFRESH_TOKEN_TTL_MS): string {
+  const key = getDeterministicPkceKey();
+  const iv = crypto.randomBytes(12);
+  const payload: PkceAccessTokenClaims = { ...claims, exp: Date.now() + ttlMs };
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `ctx_rt_${base64UrlEncode(iv)}.${base64UrlEncode(tag)}.${base64UrlEncode(encrypted)}`;
+}
+
+export function verifyPkceRefreshToken(rawToken: string | undefined): PkceAccessTokenClaims | null {
+  if (!rawToken || !rawToken.startsWith('ctx_rt_')) return null;
+  const parts = rawToken.slice('ctx_rt_'.length).split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const key = getDeterministicPkceKey();
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const ciphertext = Buffer.from(parts[2], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as PkceAccessTokenClaims;
+    if (!parsed || parsed.exp <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function inspectPkceTokenExpired(authHeader: string | undefined): boolean {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  const raw = authHeader.slice('Bearer '.length).trim();
+  if (!raw.startsWith('ctx_pkce_')) return false;
+  const parts = raw.slice('ctx_pkce_'.length).split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const key = getDeterministicPkceKey();
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const ciphertext = Buffer.from(parts[2], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as PkceAccessTokenClaims;
+    return Boolean(parsed && parsed.exp <= Date.now());
+  } catch {
+    return false;
+  }
 }
 
 export function verifyPkceAccessToken(authHeader: string | undefined): PkceAccessTokenClaims | null {
@@ -353,6 +416,9 @@ export function createPkceAuthCode(data: {
   githubLogin?: string | null;
   vercelUsername?: string | null;
   githubToken?: string | null;
+  githubRefreshToken?: string | null;
+  githubTokenExpiresAt?: number | null;
+  githubRefreshTokenExpiresAt?: number | null;
   vercelToken?: string | null;
 }): string {
   const key = getDeterministicPkceKey();
@@ -374,6 +440,9 @@ export function verifyPkceAuthCode(code: string): {
   githubLogin?: string | null;
   vercelUsername?: string | null;
   githubToken?: string | null;
+  githubRefreshToken?: string | null;
+  githubTokenExpiresAt?: number | null;
+  githubRefreshTokenExpiresAt?: number | null;
   vercelToken?: string | null;
   exp: number;
 } | null {
@@ -398,6 +467,9 @@ export function verifyPkceAuthCode(code: string): {
       githubLogin?: string | null;
       vercelUsername?: string | null;
       githubToken?: string | null;
+      githubRefreshToken?: string | null;
+      githubTokenExpiresAt?: number | null;
+      githubRefreshTokenExpiresAt?: number | null;
       vercelToken?: string | null;
       exp: number;
     };
@@ -859,8 +931,24 @@ export function renderOAuthCallbackHtml(
 
   return `<!doctype html>
 <html>
-  <head><meta charset="utf-8" /><title>Cortex OAuth Callback</title></head>
-  <body style="background:#0b0c12;color:#f1f5f9;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cortex OAuth Callback</title>
+    <style>
+      @keyframes cortex-pulse { 0% { transform: scale(.92); opacity: .65; } 100% { transform: scale(1.52); opacity: 0; } }
+      @keyframes cortex-breathe { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.08); opacity: .85; } }
+      @media (prefers-reduced-motion: reduce) { .ring, .glyph { animation: none !important; } }
+      body { background:#000; color:#ededed; font-family:'Geist',system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
+      .wrap { display:flex; flex-direction:column; align-items:center; gap:18px; text-align:center; padding:24px; }
+      .logo-wrap { position:relative; width:56px; height:56px; display:flex; align-items:center; justify-content:center; }
+      .ring { position:absolute; inset:-6px; border-radius:20px; border:1px solid rgba(255,255,255,.24); animation:cortex-pulse 2.4s cubic-bezier(.16,1,.3,1) infinite; }
+      .ring.d { animation-delay:1.2s; }
+      .mark { position:relative; width:56px; height:56px; border-radius:16px; background:linear-gradient(145deg,#fff 0%,#d4d4d8 100%); color:#000; display:flex; align-items:center; justify-content:center; box-shadow:0 0 24px -6px rgba(255,255,255,.4); }
+      .glyph { animation:cortex-breathe 3s ease-in-out infinite; }
+      p { margin:0; font-size:13px; color:#a1a1a1; }
+    </style>
+  </head>
+  <body>
     <script>
       (function () {
         var msg = ${safeJson};
@@ -872,7 +960,24 @@ export function renderOAuthCallbackHtml(
         }
       })();
     </script>
-    <p>${statusText}</p>
+    <div class="wrap">
+      <div class="logo-wrap">
+        <span class="ring"></span>
+        <span class="ring d"></span>
+        <div class="mark">
+          <svg class="glyph" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="4.5" r="2.5"></circle>
+            <path d="m10.2 6.3-3.9 3.9"></path>
+            <circle cx="4.5" cy="12" r="2.5"></circle>
+            <path d="M7 12h10"></path>
+            <circle cx="19.5" cy="12" r="2.5"></circle>
+            <path d="m13.8 17.7 3.9-3.9"></path>
+            <circle cx="12" cy="19.5" r="2.5"></circle>
+          </svg>
+        </div>
+      </div>
+      <p>${statusText}</p>
+    </div>
   </body>
 </html>`;
 }

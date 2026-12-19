@@ -46,6 +46,11 @@ export interface GithubConnectionStatus {
   redirect_uri: string;
   account?: string;
   reason?: string;
+  token_valid?: boolean;
+  token_expired?: boolean;
+  refresh_available?: boolean;
+  auto_refreshed?: boolean;
+  expires_at?: string | null;
 }
 
 export interface VercelConnectionStatus {

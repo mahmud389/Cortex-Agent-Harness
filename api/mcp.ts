@@ -2,10 +2,24 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { executeMcpToolCall, handleJsonRpcMessage } from '../server/mcpRouter.ts';
 import { verifyFirebaseBearerToken } from '../server/firebaseAuth.ts';
 import {
+  SESSION_COOKIE_NAME,
   getAppUrl,
+  inspectPkceTokenExpired,
   verifyPersonalBearerToken,
   verifyPkceAccessToken,
 } from '../server/oauthHelpers.ts';
+
+function getCookie(header: string | undefined, name: string): string | null {
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
 
 interface VercelRequest extends IncomingMessage {
   body?: unknown;
@@ -66,16 +80,22 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
     const isAuthenticated = Boolean(pkceClaims || firebaseUser || bearerMeta);
 
-    // RFC 9728 / MCP OAuth 2.1: Trigger PKCE login/consent page on unauthenticated MCP clients
+    // RFC 9728 / MCP OAuth 2.1: Trigger PKCE login/refresh on unauthenticated or expired MCP clients
     if (!isAuthenticated) {
+      const tokenExpired = inspectPkceTokenExpired(authHeader);
       res.setHeader(
         'WWW-Authenticate',
-        `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource", scope="mcp:tools read:user repo vercel:deploy"`,
+        tokenExpired
+          ? `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource", error="invalid_token", error_description="The access token expired. Use your refresh_token grant at ${baseUrl}/api/oauth/token.", scope="mcp:tools read:user repo vercel:deploy"`
+          : `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource", scope="mcp:tools read:user repo vercel:deploy"`,
       );
       sendJson(res, 401, {
-        error: 'unauthorized',
-        error_description: 'Authentication required. Complete OAuth 2.1 + PKCE S256 authorization.',
+        error: tokenExpired ? 'invalid_token' : 'unauthorized',
+        error_description: tokenExpired
+          ? 'Access token expired. Refresh via grant_type=refresh_token at /api/oauth/token.'
+          : 'Authentication required. Complete OAuth 2.1 + PKCE S256 authorization.',
         authorization_endpoint: `${baseUrl}/oauth/authorize`,
+        token_endpoint: `${baseUrl}/api/oauth/token`,
         resource_metadata: `${baseUrl}/.well-known/oauth-protected-resource`,
       });
       return;
@@ -97,6 +117,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         : null),
       bearerTokenLabel: bearerMeta?.label ?? null,
       pkceClaims,
+      cookieSessionId: getCookie(req.headers.cookie, SESSION_COOKIE_NAME),
     };
 
     if (req.method === 'GET') {

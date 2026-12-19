@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -113,6 +114,8 @@ export function OAuthCenter({
           client_id_configured: true,
           redirect_uri: callbackUrl,
           account: login,
+          token_valid: true,
+          token_expired: false,
         });
         setStatusMsg(`GitHub OAuth 2.1 + PKCE verified (@${login}).`);
         onRefresh();
@@ -154,7 +157,7 @@ export function OAuthCenter({
           code_challenge: externalCodeChallenge,
           state: externalState,
           scopes: ['mcp:tools', 'read:user', 'repo', 'vercel:deploy'],
-          github_login: github?.verified ? github.account : null,
+          github_login: github?.verified && !github.token_expired ? github.account : null,
           vercel_username: vercel?.verified ? vercel.account?.username || 'vercel-connected' : null,
           vercel_token: savedVercelToken || undefined,
         }),
@@ -371,19 +374,22 @@ export function OAuthCenter({
     onRefresh();
   };
 
+  const ghExpired = Boolean(github?.token_expired);
+  const ghActive = Boolean(github?.verified && !ghExpired);
+
   return (
-    <div className="min-h-screen w-full bg-[#090a10] text-slate-100 flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-xl rounded-2xl bg-[#11131f] border border-[#24283d] p-5 sm:p-6 shadow-2xl space-y-5">
+    <div className="min-h-screen w-full vercel-grid-bg bg-white dark:bg-black text-black dark:text-[#ededed] flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-xl rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5 sm:p-6 shadow-xl space-y-5">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <CortexLogo size="md" showText={false} />
+            <CortexLogo size="md" animated pulse showText={false} />
             <div>
-              <h1 className="text-base font-semibold text-white">
+              <h1 className="text-base font-semibold text-black dark:text-white">
                 OAuth 2.0 Authorization Center
               </h1>
-              <p className="text-[11px] font-mono text-slate-400">
-                Firebase Auth · PKCE S256 · Account-Bound
+              <p className="text-[11px] font-mono text-neutral-500">
+                Firebase Auth · PKCE S256 · Auto-Refresh Tokens
               </p>
             </div>
           </div>
@@ -391,27 +397,27 @@ export function OAuthCenter({
             <button
               type="button"
               onClick={() => onBack('hub')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#171a2b] border border-[#282d46] text-xs text-slate-300 hover:text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-700 dark:text-neutral-300 hover:border-black dark:hover:border-neutral-500 hover:text-black dark:hover:text-white cursor-pointer transition-colors"
             >
               <ArrowLeft size={12} />
               Workspace
             </button>
-            <ShieldCheck size={16} className="text-[#8b7cf6]" />
+            <ShieldCheck size={16} className="text-black dark:text-white" />
           </div>
         </div>
 
         {/* Firebase Auth User Row */}
-        <div className="rounded-xl bg-[#151827] border border-[#23273d] px-3.5 py-2.5 flex items-center justify-between gap-3">
+        <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 px-3.5 py-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#8b7cf6] to-[#4f46e5] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-full bg-black dark:bg-white text-white dark:text-black text-xs font-semibold flex items-center justify-center shrink-0">
               {user ? (user.displayName || 'CU').slice(0, 2).toUpperCase() : 'FA'}
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-medium text-white truncate flex items-center gap-1.5">
+              <div className="text-xs font-medium text-black dark:text-white truncate flex items-center gap-1.5">
                 {user ? user.displayName || userName : 'Firebase Authentication'}
-                {user && <span className="text-[10px] font-mono text-emerald-400">Verified</span>}
+                {user && <span className="text-[10px] font-mono text-neutral-500">· Verified</span>}
               </div>
-              <div className="text-[11px] text-slate-400 truncate">
+              <div className="text-[11px] text-neutral-500 truncate">
                 {user
                   ? `${user.email || userEmail} · UID: ${user.uid.slice(0, 10)}…`
                   : 'Sign in with Google to attach your ID token to /api/mcp'}
@@ -425,7 +431,7 @@ export function OAuthCenter({
                 await signOutUser();
                 onRefresh();
               }}
-              className="px-2.5 py-1 rounded-lg bg-[#1b1f33] border border-[#2c314c] text-[11px] text-slate-300 cursor-pointer shrink-0"
+              className="px-2.5 py-1 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-700 dark:text-neutral-300 hover:border-black dark:hover:border-neutral-500 cursor-pointer shrink-0"
             >
               Sign out
             </button>
@@ -437,7 +443,7 @@ export function OAuthCenter({
                 onRefresh();
               }}
               disabled={signingIn}
-              className="px-3 py-1.5 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
+              className="px-3 py-1.5 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-black text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
             >
               {signingIn ? 'Signing in...' : 'Sign in with Google'}
             </button>
@@ -445,39 +451,48 @@ export function OAuthCenter({
         </div>
 
         {(statusMsg || authError) && (
-          <div className="rounded-lg bg-[#8b7cf6]/10 border border-[#8b7cf6]/30 px-3 py-2 text-xs text-[#c4b5fd]">
+          <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 px-3 py-2 text-xs text-black dark:text-white">
             {statusMsg || authError}
           </div>
         )}
 
         {/* Section Title */}
-        <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+        <div className="flex items-center justify-between text-[11px] font-mono text-neutral-500">
           <span className="inline-flex items-center gap-1.5">
-            <KeyRound size={12} className="text-[#8b7cf6]" />
-            GITHUB & VERCEL OAUTH 2.1 + PKCE
+            <KeyRound size={12} className="text-black dark:text-white" />
+            GitHub & Vercel OAuth 2.1 + PKCE
           </span>
-          <span>response_type=code</span>
+          <span>refresh_token enabled</span>
         </div>
 
         {/* GitHub PKCE Card */}
-        <div className="rounded-xl bg-[#141725] border border-[#24283e] p-4 space-y-3">
+        <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <McpIcon id="github" size={16} />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-white flex items-center gap-2">
+                <div className="text-xs font-semibold text-black dark:text-white flex items-center gap-2">
                   GitHub OAuth 2.0
-                  <span className="text-[10px] font-mono text-[#a79bfa]">PKCE S256</span>
+                  <span className="text-[10px] font-mono text-neutral-500">PKCE S256</span>
                 </div>
-                <div
-                  className={`text-[11px] flex items-center gap-1 ${
-                    github?.verified ? 'text-emerald-400' : 'text-amber-400'
-                  }`}
-                >
-                  {github?.verified && <CheckCircle2 size={11} />}
-                  {github?.verified
-                    ? `Verified (${github.account || 'pkce-session'})`
-                    : 'Awaiting PKCE verification'}
+                <div className="text-[11px] flex items-center gap-1 text-neutral-600 dark:text-neutral-400">
+                  {ghExpired ? (
+                    <>
+                      <AlertTriangle size={11} className="text-black dark:text-white" />
+                      <span>Token expired (HTTP 401) — reconnect to refresh</span>
+                    </>
+                  ) : ghActive ? (
+                    <>
+                      <CheckCircle2 size={11} className="text-black dark:text-white" />
+                      <span>
+                        Verified ({github?.account || 'pkce-session'})
+                        {github?.refresh_available ? ' · auto-refresh active' : ''}
+                        {github?.auto_refreshed ? ' · refreshed' : ''}
+                      </span>
+                    </>
+                  ) : (
+                    <span>Awaiting PKCE verification</span>
+                  )}
                 </div>
               </div>
             </div>
@@ -486,15 +501,15 @@ export function OAuthCenter({
                 type="button"
                 onClick={handleConnectGithubPopup}
                 disabled={connectingGh}
-                className="px-2.5 py-1.5 rounded-lg bg-[#1e2236] border border-[#2c314d] text-[11px] text-slate-200 hover:border-[#8b7cf6] cursor-pointer"
+                className="px-2.5 py-1.5 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-[11px] font-medium text-white dark:text-black cursor-pointer transition-colors"
               >
-                {connectingGh ? 'Waiting...' : github?.verified ? 'Reconnect' : 'Connect'}
+                {connectingGh ? 'Waiting...' : ghActive || ghExpired ? 'Reconnect' : 'Connect'}
               </button>
-              {github?.verified && (
+              {(ghActive || ghExpired) && (
                 <button
                   type="button"
                   onClick={() => handleDisconnect('github')}
-                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-400 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
                 >
                   Disconnect
                 </button>
@@ -502,39 +517,35 @@ export function OAuthCenter({
             </div>
           </div>
 
-          <div className="rounded-lg bg-[#0c0e16] border border-[#1f2336] px-3 py-2 flex items-center justify-between gap-2">
-            <span className="text-[10.5px] font-mono text-slate-400 truncate">
+          <div className="rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 px-3 py-2 flex items-center justify-between gap-2">
+            <span className="text-[10.5px] font-mono text-neutral-500 truncate">
               Callback: {callbackUrl}
             </span>
             <button
               type="button"
               onClick={handleCopyCallback}
-              className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+              className="text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer shrink-0"
               title="Copy callback URL"
             >
-              {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+              {copied ? <Check size={12} /> : <Copy size={12} />}
             </button>
           </div>
         </div>
 
         {/* Vercel Token Card */}
-        <div className="rounded-xl bg-[#141725] border border-[#24283e] p-4 space-y-3">
+        <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <McpIcon id="vercel" size={15} />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-white flex items-center gap-2">
+                <div className="text-xs font-semibold text-black dark:text-white flex items-center gap-2">
                   Vercel Deployment
-                  <span className="text-[10px] font-mono text-[#a79bfa]">
+                  <span className="text-[10px] font-mono text-neutral-500">
                     {vercel?.auth_mode === 'user_token' ? 'Personal Token' : 'VERCEL_TOKEN'}
                   </span>
                 </div>
-                <div
-                  className={`text-[11px] flex items-center gap-1 ${
-                    vercel?.verified ? 'text-emerald-400' : 'text-amber-400'
-                  }`}
-                >
-                  {vercel?.verified && <CheckCircle2 size={11} />}
+                <div className="text-[11px] flex items-center gap-1 text-neutral-600 dark:text-neutral-400">
+                  {vercel?.verified && <CheckCircle2 size={11} className="text-black dark:text-white" />}
                   {vercel?.verified
                     ? vercel.account?.username
                       ? `@${vercel.account.username}${vercel.account.email ? ` · ${vercel.account.email}` : ''}`
@@ -547,7 +558,7 @@ export function OAuthCenter({
               <button
                 type="button"
                 onClick={() => setShowVercelForm((v) => !v)}
-                className="px-2.5 py-1.5 rounded-lg bg-[#1e2236] border border-[#2c314d] text-[11px] text-slate-200 hover:border-[#8b7cf6] cursor-pointer"
+                className="px-2.5 py-1.5 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-[11px] font-medium text-white dark:text-black cursor-pointer transition-colors"
               >
                 {vercel?.verified ? 'Switch Token' : 'Set Token'}
               </button>
@@ -555,7 +566,7 @@ export function OAuthCenter({
                 <button
                   type="button"
                   onClick={handleRemoveVercelToken}
-                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-400 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
                 >
                   Disconnect
                 </button>
@@ -563,7 +574,7 @@ export function OAuthCenter({
                 <button
                   type="button"
                   onClick={handleVerifyVercel}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1e2236] border border-[#2c314d] text-[11px] text-slate-300 hover:border-[#8b7cf6] cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
                 >
                   Verify
                 </button>
@@ -572,20 +583,20 @@ export function OAuthCenter({
           </div>
 
           {showVercelForm && (
-            <form onSubmit={handleSaveVercelToken} className="pt-2 border-t border-[#22263b] flex flex-col sm:flex-row gap-2">
+            <form onSubmit={handleSaveVercelToken} className="pt-2 border-t border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row gap-2">
               <input
                 type="password"
                 value={vercelTokenInput}
                 onChange={(e) => setVercelTokenInput(e.target.value)}
                 placeholder="Paste your Vercel personal access token..."
                 autoComplete="off"
-                className="flex-1 px-3 py-2 rounded-lg bg-[#0c0e16] border border-[#282d46] text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#8b7cf6]"
+                className="flex-1 px-3 py-2 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-black dark:text-white placeholder:text-neutral-500 focus:outline-none focus:border-black dark:focus:border-neutral-500"
               />
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="submit"
                   disabled={savingVercel || !vercelTokenInput.trim()}
-                  className="px-3 py-2 rounded-lg bg-[#7c6cf6] hover:bg-[#6d5ce7] disabled:opacity-50 text-xs font-medium text-white cursor-pointer"
+                  className="px-3 py-2 rounded-md bg-black dark:bg-white disabled:opacity-50 text-xs font-medium text-white dark:text-black cursor-pointer"
                 >
                   {savingVercel ? 'Verifying...' : 'Save & Verify'}
                 </button>
@@ -595,7 +606,7 @@ export function OAuthCenter({
                     setShowVercelForm(false);
                     setVercelTokenInput('');
                   }}
-                  className="px-2.5 py-2 rounded-lg bg-[#1a1e30] border border-[#2c314d] text-xs text-slate-400 hover:text-white cursor-pointer"
+                  className="px-2.5 py-2 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -605,44 +616,44 @@ export function OAuthCenter({
         </div>
 
         {/* Explicit PKCE Consent Section */}
-        <div className="pt-2 border-t border-[#22263b] space-y-3">
+        <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-white">Authorize Cortex MCP Client</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Explicitly approve or deny PKCE S256 scopes before a session is issued.
+              <h2 className="text-sm font-semibold text-black dark:text-white">Authorize Cortex MCP Client</h2>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Explicitly approve or deny PKCE S256 scopes before a 30-day session + 90-day refresh token is issued.
               </p>
             </div>
-            <span className="text-[11px] font-mono text-emerald-400 shrink-0">
+            <span className="text-[11px] font-mono text-neutral-500 shrink-0">
               PKCE S256
             </span>
           </div>
 
-          <div className="rounded-xl bg-[#0e101a] border border-[#22263a] p-3.5 space-y-2.5">
-            <div className="text-[10.5px] font-mono text-slate-500">REQUESTED MCP SCOPES</div>
+          <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-3.5 space-y-2.5">
+            <div className="text-[10.5px] font-mono text-neutral-500">Requested MCP scopes</div>
             <div className="flex items-start gap-2.5">
-              <Wrench size={14} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+              <Wrench size={14} className="text-black dark:text-white mt-0.5 shrink-0" />
               <div>
-                <div className="text-xs font-medium text-slate-200">Run Cortex MCP tools</div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-xs font-medium text-black dark:text-white">Run Cortex MCP tools</div>
+                <div className="text-[11px] text-neutral-500">
                   Execute /api/mcp tools across 16 external MCP integrations
                 </div>
               </div>
             </div>
             <div className="flex items-start gap-2.5">
-              <Layers size={14} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+              <Layers size={14} className="text-black dark:text-white mt-0.5 shrink-0" />
               <div>
-                <div className="text-xs font-medium text-slate-200">Create & manage account apps</div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-xs font-medium text-black dark:text-white">Create & manage account apps</div>
+                <div className="text-[11px] text-neutral-500">
                   Inspect, preview, and deploy web apps with verified credentials
                 </div>
               </div>
             </div>
             <div className="flex items-start gap-2.5">
-              <Terminal size={14} className="text-[#8b7cf6] mt-0.5 shrink-0" />
+              <Terminal size={14} className="text-black dark:text-white mt-0.5 shrink-0" />
               <div>
-                <div className="text-xs font-medium text-slate-200">Sandboxed terminal & bundler</div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-xs font-medium text-black dark:text-white">Sandboxed terminal & bundler</div>
+                <div className="text-[11px] text-neutral-500">
                   Run safe workspace diagnostics and connection checks
                 </div>
               </div>
@@ -650,38 +661,32 @@ export function OAuthCenter({
           </div>
 
           {pendingConsent && (
-            <div className="rounded-lg bg-[#0c0e16] border border-[#8b7cf6]/40 p-3 font-mono text-[10.5px] text-slate-300 space-y-1">
-              <div className="text-[#a79bfa]">Pending PKCE Challenge ({pendingConsent.codeChallengeMethod})</div>
+            <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-300 dark:border-neutral-700 p-3 font-mono text-[10.5px] text-neutral-700 dark:text-neutral-300 space-y-1">
+              <div className="text-black dark:text-white font-medium">Pending PKCE Challenge ({pendingConsent.codeChallengeMethod})</div>
               <div className="truncate">state: {pendingConsent.state}</div>
               <div className="truncate">code_challenge: {pendingConsent.codeChallenge}</div>
             </div>
           )}
 
           {consentResult && (
-            <div
-              className={`rounded-lg px-3 py-2 text-xs border ${
-                consentResult.ok
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-              }`}
-            >
+            <div className="rounded-md px-3 py-2 text-xs border bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-black dark:text-white">
               {consentResult.text}
             </div>
           )}
 
           {isExternalOAuthRequest ? (
             <div className="space-y-2.5">
-              <div className="rounded-lg bg-[#0c0e16] border border-[#8b7cf6]/40 p-3 font-mono text-[10.5px] text-slate-300 space-y-1">
-                <div className="text-[#a79bfa]">External MCP Client Authorization Request</div>
+              <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-300 dark:border-neutral-700 p-3 font-mono text-[10.5px] text-neutral-700 dark:text-neutral-300 space-y-1">
+                <div className="text-black dark:text-white font-medium">External MCP Client Authorization Request</div>
                 <div className="truncate">client: {externalClientId}</div>
                 <div className="truncate">redirect: {externalRedirectUri}</div>
-                <div className="text-emerald-400">PKCE S256 Verified</div>
+                <div className="text-neutral-500">PKCE S256 Verified · 30d access / 90d refresh</div>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => onBack('hub')}
-                  className="h-10 rounded-lg bg-[#1a1d2e] border border-[#2a2f47] hover:border-rose-500/50 text-slate-200 text-xs font-medium cursor-pointer"
+                  className="h-10 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-black dark:text-white text-xs font-medium cursor-pointer"
                 >
                   Deny
                 </button>
@@ -689,7 +694,7 @@ export function OAuthCenter({
                   type="button"
                   onClick={handleApproveExternalOAuth}
                   disabled={approvingExternal}
-                  className="h-10 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] disabled:opacity-60 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="h-10 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-60 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {approvingExternal ? 'Authorizing...' : 'Approve & Authorize'}
                   <ArrowRight size={14} />
@@ -700,7 +705,7 @@ export function OAuthCenter({
             <button
               type="button"
               onClick={handleCreateConsent}
-              className="w-full h-10 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full h-10 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               Generate PKCE S256 Consent Request
               <ArrowRight size={14} />
@@ -710,14 +715,14 @@ export function OAuthCenter({
               <button
                 type="button"
                 onClick={() => handleCompleteConsent(false)}
-                className="h-10 rounded-lg bg-[#1a1d2e] border border-[#2a2f47] hover:border-rose-500/50 text-slate-200 text-xs font-medium cursor-pointer"
+                className="h-10 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-black dark:text-white text-xs font-medium cursor-pointer"
               >
                 Deny
               </button>
               <button
                 type="button"
                 onClick={() => handleCompleteConsent(true)}
-                className="h-10 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="h-10 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 Approve & Authorize
                 <ArrowRight size={14} />

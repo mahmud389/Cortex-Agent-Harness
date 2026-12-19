@@ -32,7 +32,7 @@ const CLIENTS = [
     id: 'gemini',
     name: 'Google Gemini',
     sub: 'Gemini CLI & Web Connectors',
-    note: 'Free tier or Gemini Pro quota active — full access to all 16 MCP servers.',
+    note: 'Full access to all 16 MCP servers with auto-refreshing OAuth 2.1 tokens.',
   },
   {
     id: 'chatgpt',
@@ -77,22 +77,22 @@ export function LandingPage({
   }, [mcps, catalogFilter]);
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] dark:bg-[#0b0c12] text-slate-900 dark:text-slate-100">
-      {/* Top Bar (Strict 3-Zone Contract + Mobile Menu) */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-[#1c2032] bg-[#f8fafc]/90 dark:bg-[#0b0c12]/90 backdrop-blur-md">
+    <div className="min-h-screen bg-white dark:bg-black text-black dark:text-[#ededed]">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-neutral-200 dark:border-neutral-800 bg-white/85 dark:bg-black/85 backdrop-blur-md">
         <div className="max-w-5xl mx-auto h-16 px-5 flex items-center justify-between gap-4 sm:gap-8">
           <a href="#top" className="whitespace-nowrap shrink-0">
             <CortexLogo size="sm" />
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-500 dark:text-slate-400">
-            <a href="#why-cortex" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+          <nav className="hidden md:flex items-center gap-6 text-[13px] font-medium text-neutral-500 dark:text-neutral-400">
+            <a href="#why-cortex" className="hover:text-black dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
               Why Cortex
             </a>
-            <a href="#pkce-flow" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+            <a href="#pkce-flow" className="hover:text-black dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
               PKCE Auth Flow
             </a>
-            <a href="#mcp-hub" className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+            <a href="#mcp-hub" className="hover:text-black dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
               Connected MCP Hub
             </a>
           </nav>
@@ -101,7 +101,7 @@ export function LandingPage({
             <button
               type="button"
               onClick={onToggleTheme}
-              className="w-8 h-8 rounded-lg border border-slate-200 dark:border-[#24283d] flex items-center justify-center text-slate-500 hover:text-slate-100 cursor-pointer"
+              className="w-8 h-8 rounded-md border border-neutral-200 dark:border-neutral-800 flex items-center justify-center text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 cursor-pointer transition-colors"
               aria-label="Toggle theme"
             >
               {isDark ? <Sun size={14} /> : <Moon size={14} />}
@@ -110,14 +110,14 @@ export function LandingPage({
               type="button"
               onClick={() => void onSignInWithGoogle('hub')}
               disabled={signingIn}
-              className="hidden sm:inline-flex items-center justify-center h-8 px-4 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="hidden sm:inline-flex items-center justify-center h-8 px-4 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 disabled:opacity-60 text-white dark:text-black text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               {signingIn ? 'Signing in...' : 'Sign In'}
             </button>
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="md:hidden w-8 h-8 rounded-lg border border-slate-200 dark:border-[#24283d] flex items-center justify-center text-slate-500 dark:text-slate-300 cursor-pointer"
+              className="md:hidden w-8 h-8 rounded-md border border-neutral-200 dark:border-neutral-800 flex items-center justify-center text-neutral-600 dark:text-neutral-300 cursor-pointer"
               aria-label="Toggle navigation menu"
             >
               {mobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
@@ -125,27 +125,26 @@ export function LandingPage({
           </div>
         </div>
 
-        {/* Mobile Minimizable Menu */}
         {mobileMenuOpen && (
-          <div className="md:hidden border-t border-slate-200 dark:border-[#1c2032] bg-[#f8fafc] dark:bg-[#0e1018] px-5 py-3 space-y-2">
+          <div className="md:hidden border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black px-5 py-3 space-y-2">
             <a
               href="#why-cortex"
               onClick={() => setMobileMenuOpen(false)}
-              className="block py-2 text-sm text-slate-600 dark:text-slate-300"
+              className="block py-2 text-sm text-neutral-600 dark:text-neutral-300"
             >
               Why Cortex
             </a>
             <a
               href="#pkce-flow"
               onClick={() => setMobileMenuOpen(false)}
-              className="block py-2 text-sm text-slate-600 dark:text-slate-300"
+              className="block py-2 text-sm text-neutral-600 dark:text-neutral-300"
             >
               PKCE Auth Flow
             </a>
             <a
               href="#mcp-hub"
               onClick={() => setMobileMenuOpen(false)}
-              className="block py-2 text-sm text-slate-600 dark:text-slate-300"
+              className="block py-2 text-sm text-neutral-600 dark:text-neutral-300"
             >
               Connected MCP Hub
             </a>
@@ -156,7 +155,7 @@ export function LandingPage({
                 void onSignInWithGoogle('hub');
               }}
               disabled={signingIn}
-              className="w-full mt-2 h-10 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-sm font-medium cursor-pointer disabled:opacity-60"
+              className="w-full mt-2 h-10 rounded-md bg-black dark:bg-white text-white dark:text-black text-sm font-medium cursor-pointer disabled:opacity-60"
             >
               {signingIn ? 'Signing in...' : 'Sign in with Google'}
             </button>
@@ -164,337 +163,342 @@ export function LandingPage({
         )}
       </header>
 
-      <main id="top" className="max-w-5xl mx-auto px-5 py-12 sm:py-20 space-y-20">
-        {/* Hero */}
-        <section className="space-y-8">
-          <div className="max-w-3xl space-y-5">
-            <p className="font-mono text-xs text-[#8b7cf6] dark:text-[#a79bfa]">
-              Cortex | The Development Model Context Protocol Panel of AI Agents
-            </p>
-            <h1 className="text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.12] text-slate-900 dark:text-white text-balance">
-              Free MCP infrastructure for every AI agent. Zero AI brain paywall.
-            </h1>
-            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
-              Connect any AI agent to 16 production development MCP servers—GitHub, Vercel, browser inspection, terminal execution, databases, and full app builders—with Firebase Auth &amp; OAuth 2.1 + PKCE S256 verification.
-            </p>
+      <main id="top" className="vercel-grid-bg">
+        <div className="max-w-5xl mx-auto px-5 py-14 sm:py-24 space-y-24">
+          {/* Hero */}
+          <section className="space-y-10">
+            <div className="max-w-3xl space-y-6">
+              <p className="font-mono text-xs text-neutral-500 dark:text-neutral-400">
+                Cortex · Model Context Protocol Gateway
+              </p>
+              <h1 className="text-4xl sm:text-6xl font-semibold tracking-[-0.04em] leading-[1.06] text-black dark:text-white text-balance">
+                Free MCP infrastructure for every AI agent. Zero AI brain paywall.
+              </h1>
+              <p className="text-base text-neutral-600 dark:text-neutral-400 leading-relaxed max-w-2xl">
+                Connect any AI agent to 16 production development MCP servers—GitHub, Vercel, Chromium browser inspection, terminal execution, databases, and full app builders—with OAuth 2.1 + PKCE S256 verification and automatic token refresh.
+              </p>
 
-            {authError && (
-              <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-3.5 py-2 text-xs text-rose-300 max-w-lg">
-                {authError}
+              {authError && (
+                <div className="rounded-md bg-neutral-100 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 px-3.5 py-2 text-xs text-black dark:text-white max-w-lg">
+                  {authError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void onSignInWithGoogle('hub')}
+                  disabled={signingIn}
+                  className="h-11 px-5 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 disabled:opacity-60 text-white dark:text-black text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  {signingIn ? 'Signing in with Google...' : 'Launch Control Panel'}
+                  <ArrowRight size={15} />
+                </button>
+                <a
+                  href="#mcp-hub"
+                  className="h-11 px-5 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-sm font-medium text-black dark:text-white inline-flex items-center transition-colors"
+                >
+                  Browse 16 Connected Apps
+                </a>
               </div>
-            )}
+            </div>
 
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            {/* 3-Column Metrics */}
+            <div className="grid grid-cols-3 gap-8 max-w-lg pt-2 border-t border-neutral-200 dark:border-neutral-800">
+              <div className="pt-5">
+                <div className="text-2xl font-semibold tracking-tight text-black dark:text-white tabular-nums">$0</div>
+                <div className="text-xs text-neutral-500 mt-0.5">Free for everyone</div>
+              </div>
+              <div className="pt-5">
+                <div className="text-2xl font-semibold tracking-tight text-black dark:text-white tabular-nums">16</div>
+                <div className="text-xs text-neutral-500 mt-0.5">Built-in MCP servers</div>
+              </div>
+              <div className="pt-5">
+                <div className="text-2xl font-semibold tracking-tight text-black dark:text-white font-mono">PKCE</div>
+                <div className="text-xs text-neutral-500 mt-0.5">Auto-refreshing OAuth</div>
+              </div>
+            </div>
+
+            {/* Interactive Quota-Switch Preview */}
+            <div className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-black dark:text-white">
+                    Interactive Quota-Switch Preview
+                  </div>
+                  <div className="text-xs text-neutral-500">
+                    Select an AI client to inspect how Cortex binds over OAuth 2.1 + PKCE
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 text-xs font-mono text-neutral-700 dark:text-neutral-300">
+                  <ShieldCheck size={13} />
+                  Free Tier Ready
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {CLIENTS.map((c) => {
+                  const active = selectedClient === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedClient(c.id)}
+                      className={`h-10 px-3 rounded-md border text-xs font-medium text-left flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-black dark:bg-white border-black dark:border-white text-white dark:text-black'
+                          : 'bg-[#fafafa] dark:bg-black border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:border-neutral-400 dark:hover:border-neutral-600 hover:text-black dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">{c.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-black dark:text-white">
+                      {clientObj.name}
+                    </div>
+                    <div className="text-[11px] text-neutral-500">{clientObj.sub}</div>
+                  </div>
+                  <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
+                    S256 PKCE · Refresh Token
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-600 dark:text-neutral-400">{clientObj.note}</p>
+                <div className="rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 px-3 py-2">
+                  <div className="text-[10px] font-mono text-neutral-500 mb-0.5">MCP Endpoint</div>
+                  <code className="text-xs font-mono text-black dark:text-[#ededed] break-all">
+                    {endpointUrl}
+                  </code>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-[11px] text-neutral-500 mb-2.5">
+                  <span>Connected MCP Hub Apps</span>
+                  <span className="font-mono tabular-nums">{mcps.length} servers</span>
+                </div>
+                <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                  {mcps.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => void onSignInWithGoogle('hub')}
+                      title={m.name}
+                      className="h-12 rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <McpIcon id={m.id} size={16} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Why Cortex */}
+          <section id="why-cortex" className="space-y-8">
+            <div className="max-w-2xl">
+              <p className="text-xs font-mono text-neutral-500 mb-2">Why developers choose Cortex</p>
+              <h2 className="text-3xl font-semibold tracking-tight text-black dark:text-white text-balance">
+                Keep your tools and projects even when an AI provider throttles your quota.
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 border border-neutral-200 dark:border-neutral-800 rounded-lg overflow-hidden divide-y md:divide-y-0 md:grid-flow-row bg-white dark:bg-[#0a0a0a]">
+              {[
+                {
+                  num: '01. Zero AI Brain Paywall',
+                  title: 'Bring the AI you have quota for',
+                  desc: 'Connect Gemini, ChatGPT, Claude, Cursor, or any custom PKCE client to the exact same 16 MCP integrations without renting a bundled model wrapper.',
+                  icon: RefreshCw,
+                },
+                {
+                  num: '02. Persistent OAuth 2.1',
+                  title: 'PKCE S256 with automatic refresh',
+                  desc: 'Every external AI host authenticates with RFC 7636 S256 PKCE verification and 30-day access + 90-day refresh tokens that silently rotate GitHub credentials.',
+                  icon: KeyRound,
+                },
+                {
+                  num: '03. Ship Real Apps',
+                  title: 'Live GitHub & Vercel deployments',
+                  desc: 'Create repositories, push code, resolve numeric repoIds automatically, and ship preview or production deployments on Vercel without manual glue.',
+                  icon: Code2,
+                },
+                {
+                  num: '04. Real Chromium Engine',
+                  title: 'Headless browser QA, terminal, and memory',
+                  desc: 'Give every connected AI live Playwright + Chromium inspection, PNG screenshots, WebM recordings, workspace files, and shared cross-session memory.',
+                  icon: Terminal,
+                },
+              ].map((item, idx) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.num}
+                    className={`p-6 space-y-2.5 ${
+                      idx % 2 === 1 ? 'md:border-l border-neutral-200 dark:border-neutral-800' : ''
+                    } ${idx >= 2 ? 'md:border-t border-neutral-200 dark:border-neutral-800' : ''}`}
+                  >
+                    <div className="flex items-center justify-between text-neutral-500">
+                      <span className="text-[11px] font-mono">{item.num}</span>
+                      <Icon size={16} className="text-black dark:text-white" />
+                    </div>
+                    <h3 className="text-base font-semibold tracking-tight text-black dark:text-white">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                      {item.desc}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 3-Step Flow */}
+          <section id="pkce-flow" className="space-y-6">
+            <div>
+              <p className="text-xs font-mono text-neutral-500 mb-2">Seamless AI Continuity</p>
+              <h2 className="text-3xl font-semibold tracking-tight text-black dark:text-white">
+                Out of quota? Switch AIs in 3 steps without losing progress.
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {[
+                {
+                  step: 'Step 01',
+                  title: 'Open your Cortex Panel',
+                  desc: 'Access your personal MCP control plane, saved apps, and 16 connected MCP servers.',
+                  icon: Lock,
+                },
+                {
+                  step: 'Step 02',
+                  title: 'Connect via PKCE',
+                  desc: 'Add /api/mcp to Gemini, ChatGPT, or Claude and approve scopes via OAuth 2.1 S256.',
+                  icon: KeyRound,
+                },
+                {
+                  step: 'Step 03',
+                  title: 'Switch Anytime',
+                  desc: 'Authorize another AI host and continue the exact same workspace and verification state.',
+                  icon: Layers,
+                },
+              ].map((s) => {
+                const Icon = s.icon;
+                return (
+                  <div
+                    key={s.step}
+                    className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between text-neutral-500 text-xs font-mono">
+                      <span>{s.step}</span>
+                      <Icon size={14} className="text-black dark:text-white" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-black dark:text-white">{s.title}</h3>
+                    <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">{s.desc}</p>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 16 MCP Catalog */}
+          <section id="mcp-hub" className="space-y-5">
+            <div>
+              <p className="text-xs font-mono text-neutral-500 mb-2">Connected MCP Hub Catalog</p>
+              <h2 className="text-3xl font-semibold tracking-tight text-black dark:text-white">
+                16 MCP apps ready the moment you launch
+              </h2>
+            </div>
+
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-md bg-neutral-100 dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800">
+              {CATALOG_TABS.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setCatalogFilter(tab)}
+                  className={`px-3 py-1.5 rounded text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                    catalogFilter === tab
+                      ? 'bg-white dark:bg-white text-black shadow-xs'
+                      : 'text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {filteredMcps.map((m) => (
+                <div
+                  key={m.id}
+                  className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <McpIcon id={m.id} size={18} />
+                    <div>
+                      <div className="text-sm font-semibold text-black dark:text-white">
+                        {m.name}
+                      </div>
+                      <div className="text-[11px] text-neutral-500">
+                        {m.category}
+                        {m.isPrimary ? ' · Primary' : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                    {m.description}
+                  </p>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-neutral-500">
+                    {m.sampleTools.map((t) => (
+                      <span key={t}>{t}</span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Bottom CTA */}
+          <section className="rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-8 sm:p-10 space-y-5">
+            <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-black dark:text-white">
+              Open your free Cortex MCP development panel
+            </h2>
+            <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-xl">
+              Manage all 16 external MCP integrations, approve OAuth 2.1 + PKCE consent requests, verify GitHub and Vercel connections, and test /api/mcp tool calls.
+            </p>
+            <div className="flex flex-wrap items-center gap-5 text-xs text-neutral-600 dark:text-neutral-400">
+              <span className="inline-flex items-center gap-1.5"><Check size={13} className="text-black dark:text-white" /> Free for everyone</span>
+              <span className="inline-flex items-center gap-1.5"><Check size={13} className="text-black dark:text-white" /> 16 MCP servers included</span>
+              <span className="inline-flex items-center gap-1.5"><Check size={13} className="text-black dark:text-white" /> Auto-refreshing OAuth 2.1</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => void onSignInWithGoogle('oauth')}
+                disabled={signingIn}
+                className="h-10 px-4 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-xs font-medium text-black dark:text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
+              >
+                <KeyRound size={13} />
+                OAuth 2.0 Center
+              </button>
               <button
                 type="button"
                 onClick={() => void onSignInWithGoogle('hub')}
                 disabled={signingIn}
-                className="h-11 px-5 rounded-xl bg-[#8b7cf6] hover:bg-[#9c8ffa] disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
+                className="h-10 px-5 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
               >
-                {signingIn ? 'Signing in with Google...' : 'Sign in with Google to Launch Panel'}
-                <ArrowRight size={15} />
+                {signingIn ? 'Signing in...' : 'Sign in with Google'}
+                <ArrowRight size={13} />
               </button>
-              <a
-                href="#mcp-hub"
-                className="h-11 px-5 rounded-xl bg-white dark:bg-[#131622] border border-slate-200 dark:border-[#252a40] text-sm font-medium text-slate-800 dark:text-slate-200 inline-flex items-center hover:border-[#8b7cf6]/50 transition-colors"
-              >
-                Browse 16 Connected Apps
-              </a>
             </div>
-          </div>
-
-          {/* 3-Column Metrics */}
-          <div className="grid grid-cols-3 gap-6 max-w-xl pt-2">
-            <div>
-              <div className="text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">$0</div>
-              <div className="text-xs text-slate-500 mt-0.5">Free for everyone</div>
-            </div>
-            <div>
-              <div className="text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">16</div>
-              <div className="text-xs text-slate-500 mt-0.5">Built-in MCP servers</div>
-            </div>
-            <div>
-              <div className="text-2xl font-semibold text-slate-900 dark:text-white font-mono">PKCE</div>
-              <div className="text-xs text-slate-500 mt-0.5">OAuth 2.1 AI handoff</div>
-            </div>
-          </div>
-
-          {/* Interactive Quota-Switch Preview */}
-          <div className="rounded-2xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#22263b] p-5 space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Interactive Quota-Switch Preview
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  Select an AI client to see how Cortex rebinds over PKCE
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-emerald-400">
-                <ShieldCheck size={13} />
-                Free Tier Ready
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {CLIENTS.map((c) => {
-                const active = selectedClient === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setSelectedClient(c.id)}
-                    className={`h-10 px-3 rounded-lg border text-xs font-medium text-left flex items-center gap-2 transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#8b7cf6]/15 border-[#8b7cf6] text-white'
-                        : 'bg-slate-50 dark:bg-[#151827] border-slate-200 dark:border-[#24283e] text-slate-500 hover:text-slate-200'
-                    }`}
-                  >
-                    <span className="w-2 h-2 rounded-full bg-[#8b7cf6] shrink-0" />
-                    <span className="truncate">{c.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="rounded-xl bg-slate-50 dark:bg-[#0c0e16] border border-slate-200 dark:border-[#202438] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                    {clientObj.name}
-                  </div>
-                  <div className="text-[11px] text-slate-500">{clientObj.sub}</div>
-                </div>
-                <span className="text-[11px] font-mono text-[#a79bfa]">S256 PKCE</span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{clientObj.note}</p>
-              <div className="rounded-lg bg-white dark:bg-[#121521] border border-slate-200 dark:border-[#24283d] px-3 py-2">
-                <div className="text-[10px] font-mono text-slate-500 mb-0.5">MCP ENDPOINT</div>
-                <code className="text-xs font-mono text-slate-800 dark:text-slate-200 break-all">
-                  {endpointUrl}
-                </code>
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 mb-2">
-                <span>Connected MCP Hub Apps</span>
-                <span className="font-mono tabular-nums">{mcps.length} active servers</span>
-              </div>
-              <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                {mcps.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => void onSignInWithGoogle('hub')}
-                    title={m.name}
-                    className="h-11 rounded-lg bg-slate-50 dark:bg-[#151827] border border-slate-200 dark:border-[#22263a] hover:border-[#8b7cf6]/60 flex items-center justify-center transition-colors cursor-pointer"
-                  >
-                    <McpIcon id={m.id} size={16} />
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Why Cortex */}
-        <section id="why-cortex" className="space-y-6">
-          <div className="max-w-2xl">
-            <p className="text-xs font-medium text-[#8b7cf6] mb-1.5">Why developers choose Cortex</p>
-            <h2 className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
-              Keep your tools and projects even when an AI provider throttles your quota.
-            </h2>
-          </div>
-
-          <div className="space-y-3">
-            {[
-              {
-                num: '01. Zero AI Brain Paywall',
-                title: 'You bring the AI you have quota for—Cortex supplies the tools',
-                desc: 'Connect Gemini, ChatGPT, Claude, Cursor, or any custom PKCE client to the exact same 16 MCP integrations without renting a bundled model wrapper.',
-                icon: RefreshCw,
-              },
-              {
-                num: '02. PKCE Authentication',
-                title: 'OAuth 2.1 + S256 Explicit Consent',
-                desc: 'Every external AI host authenticates with RFC 7636 S256 PKCE verification and explicit user scope approval before tokens or sessions are issued.',
-                icon: KeyRound,
-              },
-              {
-                num: '03. Ship Real Apps',
-                title: 'GitHub PKCE push & Vercel Client ID verification',
-                desc: 'Verify GitHub PKCE sessions and Vercel Client ID configuration before allowing authenticated repository pushes or deployments.',
-                icon: Code2,
-              },
-              {
-                num: '04. Sandboxed Dev Toolkit',
-                title: 'Terminal, filesystem, browser QA, and shared memory graph',
-                desc: 'Give every connected AI structured access to workspace files, diagnostics, and persistent cross-session memory.',
-                icon: Terminal,
-              },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <div
-                  key={item.num}
-                  className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 flex items-start justify-between gap-4"
-                >
-                  <div className="space-y-1.5 max-w-2xl">
-                    <div className="text-[11px] font-mono text-[#a79bfa]">{item.num}</div>
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                      {item.title}
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {item.desc}
-                    </p>
-                  </div>
-                  <Icon size={18} className="text-[#8b7cf6] shrink-0 mt-1" />
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* 3-Step Flow */}
-        <section id="pkce-flow" className="space-y-6">
-          <div>
-            <p className="text-xs font-medium text-[#8b7cf6] mb-1.5">Seamless AI Continuity</p>
-            <h2 className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
-              Out of quota? Switch AIs in 3 steps without losing progress.
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {[
-              {
-                step: 'Step 01',
-                title: 'Open your Cortex Panel',
-                desc: 'Access your personal MCP control plane, saved apps, and 16 connected MCP servers.',
-                icon: Lock,
-              },
-              {
-                step: 'Step 02',
-                title: 'Connect via PKCE',
-                desc: 'Add /api/mcp to Gemini, ChatGPT, or Claude and approve scopes via OAuth 2.1 S256.',
-                icon: KeyRound,
-              },
-              {
-                step: 'Step 03',
-                title: 'Switch Anytime',
-                desc: 'Authorize another AI host and continue the exact same workspace and verification state.',
-                icon: Layers,
-              },
-            ].map((s) => {
-              const Icon = s.icon;
-              return (
-                <div
-                  key={s.step}
-                  className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-2"
-                >
-                  <div className="flex items-center justify-between text-[#a79bfa] text-xs font-mono">
-                    <span>{s.step}</span>
-                    <Icon size={14} />
-                  </div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{s.title}</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">{s.desc}</p>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* 16 MCP Catalog */}
-        <section id="mcp-hub" className="space-y-5">
-          <div>
-            <p className="text-xs font-medium text-[#8b7cf6] mb-1.5">Connected MCP Hub Catalog</p>
-            <h2 className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
-              16 MCP apps ready the moment you launch
-            </h2>
-          </div>
-
-          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-[#131622] border border-slate-200 dark:border-[#22263b]">
-            {CATALOG_TABS.map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setCatalogFilter(tab)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                  catalogFilter === tab
-                    ? 'bg-white dark:bg-[#1d2133] text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-200'
-                }`}
-              >
-                {tab}
-              </button>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {filteredMcps.map((m) => (
-              <div
-                key={m.id}
-                className="rounded-xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#212538] p-5 space-y-3"
-              >
-                <div className="flex items-center gap-3">
-                  <McpIcon id={m.id} size={18} />
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {m.name}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      {m.category}
-                      {m.isPrimary ? ' · Primary' : ''}
-                    </div>
-                  </div>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  {m.description}
-                </p>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-slate-500">
-                  {m.sampleTools.map((t) => (
-                    <span key={t}>{t}</span>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Bottom CTA */}
-        <section className="rounded-2xl bg-white dark:bg-[#11131e] border border-slate-200 dark:border-[#22263b] p-8 space-y-4">
-          <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            Open your free Cortex MCP development panel
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-xl">
-            Manage all 16 external MCP integrations, approve OAuth 2.1 + PKCE consent requests, verify GitHub and Vercel connections, and test /api/mcp tool calls.
-          </p>
-          <div className="flex flex-wrap items-center gap-4 text-[11px] text-emerald-400">
-            <span className="inline-flex items-center gap-1"><Check size={12} /> Free for everyone</span>
-            <span className="inline-flex items-center gap-1"><Check size={12} /> 16 MCP servers included</span>
-            <span className="inline-flex items-center gap-1"><Check size={12} /> Instant PKCE verification</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => void onSignInWithGoogle('oauth')}
-              disabled={signingIn}
-              className="h-10 px-4 rounded-lg bg-slate-100 dark:bg-[#171b2b] border border-slate-200 dark:border-[#262b42] text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              <KeyRound size={13} />
-              OAuth 2.0 Center
-            </button>
-            <button
-              type="button"
-              onClick={() => void onSignInWithGoogle('hub')}
-              disabled={signingIn}
-              className="h-10 px-5 rounded-lg bg-[#8b7cf6] hover:bg-[#9c8ffa] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              {signingIn ? 'Signing in...' : 'Sign in with Google'}
-              <ArrowRight size={13} />
-            </button>
-          </div>
-        </section>
+          </section>
+        </div>
       </main>
     </div>
   );

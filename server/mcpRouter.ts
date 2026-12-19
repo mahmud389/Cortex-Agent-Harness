@@ -28,6 +28,11 @@ import {
   sanitizeCustomMcp,
 } from './cortexStore.ts';
 import { handlePlatformTool } from './platformHandlers.ts';
+import {
+  buildGithubHeaders,
+  getGithubReauthUrl,
+  githubApiFetch,
+} from './githubAuth.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -41,6 +46,7 @@ export interface McpCallContext {
   firebaseUser?: VerifiedFirebaseUser | null;
   bearerTokenLabel?: string | null;
   pkceClaims?: PkceAccessTokenClaims | null;
+  cookieSessionId?: string | null;
 }
 
 export function getAllMcpTools() {
@@ -374,127 +380,120 @@ export async function executeMcpToolCall(
       const owner = typeof args['owner'] === 'string' && args['owner'].trim() ? args['owner'].trim() : '';
       const limit = typeof args['limit'] === 'number' ? Math.min(100, Math.max(1, args['limit'])) : 20;
 
-      if (accessToken) {
+      if (accessToken || ctx.pkceClaims?.githubRefreshToken || ctx.cookieSessionId) {
         try {
-          const tokenSource = ctx.pkceClaims?.githubToken ? 'pkce_session' : 'server_env';
-          const tokenHint =
-            accessToken.length > 8 ? `${accessToken.slice(0, 4)}••••${accessToken.slice(-4)}` : '••••';
           const url = owner
             ? `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=${limit}&sort=updated`
             : `https://api.github.com/user/repos?per_page=${limit}&sort=updated`;
-          const resp = await fetch(url, {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/vnd.github+json',
-              'X-GitHub-Api-Version': '2022-11-28',
-              'User-Agent': 'Cortex-MCP-Gateway',
-            },
-          });
-          if (resp.ok) {
-            const repos = (await resp.json()) as Array<{
-              id: number;
-              full_name: string;
-              private: boolean;
-              html_url: string;
-              default_branch: string;
-              updated_at: string;
-            }>;
-            return finish(
-              true,
-              {
-                live: true,
-                auth_method: gh.verified ? 'pkce' : 'github_token',
-                token_source: tokenSource,
-                pkce_verified: gh.verified,
-                count: repos.length,
-                repositories: repos.map((r) => ({
-                  id: r.id,
-                  full_name: r.full_name,
-                  private: r.private,
-                  html_url: r.html_url,
-                  default_branch: r.default_branch,
-                  updated_at: r.updated_at,
-                })),
-              },
-              `Fetched ${repos.length} live GitHub repository(ies)`,
-            );
-          }
-          const errText = await resp.text();
-          if (resp.status === 401) {
-            const reauthUrl = `${getAppUrl().replace(/\/+$/, '')}/oauth/authorize`;
-            // If querying a specific public owner, fall back transparently while still flagging token expiry
-            if (owner) {
-              const pubResp = await fetch(url, {
-                headers: {
-                  Accept: 'application/vnd.github+json',
-                  'X-GitHub-Api-Version': '2022-11-28',
-                  'User-Agent': 'Cortex-MCP-Gateway',
+          const fetched = await githubApiFetch(
+            url,
+            { method: 'GET' },
+            { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+          );
+          if (fetched) {
+            const { response: resp, tokenSource, tokenHint, autoRefreshed } = fetched;
+            if (resp.ok) {
+              const repos = (await resp.json()) as Array<{
+                id: number;
+                full_name: string;
+                private: boolean;
+                html_url: string;
+                default_branch: string;
+                updated_at: string;
+              }>;
+              return finish(
+                true,
+                {
+                  live: true,
+                  auth_method: gh.verified ? 'pkce' : 'github_token',
+                  token_source: tokenSource,
+                  auto_refreshed: autoRefreshed,
+                  pkce_verified: gh.verified,
+                  count: repos.length,
+                  repositories: repos.map((r) => ({
+                    id: r.id,
+                    full_name: r.full_name,
+                    private: r.private,
+                    html_url: r.html_url,
+                    default_branch: r.default_branch,
+                    updated_at: r.updated_at,
+                  })),
                 },
-              });
-              if (pubResp.ok) {
-                const pubRepos = (await pubResp.json()) as Array<{
-                  id: number;
-                  full_name: string;
-                  private: boolean;
-                  html_url: string;
-                  default_branch: string;
-                  updated_at: string;
-                }>;
-                return finish(
-                  true,
-                  {
-                    live: true,
-                    auth_method: 'public_fallback',
-                    token_expired: true,
-                    token_source: tokenSource,
-                    token_hint: tokenHint,
-                    reauth_required: true,
-                    reauth_url: reauthUrl,
-                    warning:
-                      'Your attached GitHub OAuth token returned 401 (expired or revoked). Returned public repositories only — reconnect GitHub in the Authorization Center and re-approve your MCP client to restore private/write access.',
-                    count: pubRepos.length,
-                    repositories: pubRepos.map((r) => ({
-                      id: r.id,
-                      full_name: r.full_name,
-                      private: r.private,
-                      html_url: r.html_url,
-                      default_branch: r.default_branch,
-                      updated_at: r.updated_at,
-                    })),
-                  },
-                  `GitHub token expired (401); returned ${pubRepos.length} public repo(s) for ${owner}`,
-                  'warning',
-                );
+                `Fetched ${repos.length} live GitHub repository(ies)${autoRefreshed ? ' (auto-refreshed token)' : ''}`,
+              );
+            }
+            const errText = await resp.text();
+            if (resp.status === 401) {
+              const reauthUrl = getGithubReauthUrl();
+              if (owner) {
+                const pubResp = await fetch(url, { headers: buildGithubHeaders(null) });
+                if (pubResp.ok) {
+                  const pubRepos = (await pubResp.json()) as Array<{
+                    id: number;
+                    full_name: string;
+                    private: boolean;
+                    html_url: string;
+                    default_branch: string;
+                    updated_at: string;
+                  }>;
+                  return finish(
+                    true,
+                    {
+                      live: true,
+                      auth_method: 'public_fallback',
+                      token_expired: true,
+                      token_source: tokenSource,
+                      token_hint: tokenHint,
+                      auto_refreshed: autoRefreshed,
+                      reauth_required: true,
+                      reauth_url: reauthUrl,
+                      warning:
+                        'Your attached GitHub OAuth token returned 401 (expired or revoked). Returned public repositories only — reconnect GitHub in the Authorization Center and re-approve your MCP client to restore private/write access.',
+                      count: pubRepos.length,
+                      repositories: pubRepos.map((r) => ({
+                        id: r.id,
+                        full_name: r.full_name,
+                        private: r.private,
+                        html_url: r.html_url,
+                        default_branch: r.default_branch,
+                        updated_at: r.updated_at,
+                      })),
+                    },
+                    `GitHub token expired (401); returned ${pubRepos.length} public repo(s) for ${owner}`,
+                    'warning',
+                  );
+                }
               }
+              return finish(
+                false,
+                {
+                  live: false,
+                  code: 'GITHUB_TOKEN_EXPIRED',
+                  status: 401,
+                  token_expired: true,
+                  token_source: tokenSource,
+                  token_hint: tokenHint,
+                  auto_refreshed: autoRefreshed,
+                  reauth_required: true,
+                  reauth_url: reauthUrl,
+                  error:
+                    'GitHub rejected the attached OAuth token with HTTP 401 (expired or revoked). Reconnect GitHub in the Authorization Center and re-approve your MCP client to refresh the encrypted token.',
+                  details: errText.slice(0, 300),
+                },
+                'GitHub API returned 401 — token expired/revoked, reconnect required',
+                'warning',
+              );
             }
             return finish(
               false,
               {
-                live: false,
-                code: 'GITHUB_TOKEN_EXPIRED',
-                status: 401,
-                token_expired: true,
+                error: `GitHub API returned ${resp.status}`,
                 token_source: tokenSource,
-                token_hint: tokenHint,
-                reauth_required: true,
-                reauth_url: reauthUrl,
-                error:
-                  'GitHub rejected the attached OAuth token with HTTP 401 (expired or revoked). Reconnect GitHub in the Authorization Center and re-approve your MCP client to refresh the encrypted token.',
                 details: errText.slice(0, 300),
               },
-              'GitHub API returned 401 — token expired/revoked, reconnect required',
-              'warning',
+              `GitHub API error (${resp.status})`,
             );
           }
-          return finish(
-            false,
-            {
-              error: `GitHub API returned ${resp.status}`,
-              token_source: tokenSource,
-              details: errText.slice(0, 300),
-            },
-            `GitHub API error (${resp.status})`,
-          );
         } catch (err) {
           return finish(
             false,
@@ -551,39 +550,45 @@ export async function executeMcpToolCall(
         );
       }
 
-      if (accessToken && /^[^/\s]+\/[^/\s]+$/.test(repo)) {
+      if ((accessToken || ctx.pkceClaims?.githubRefreshToken || ctx.cookieSessionId) && /^[^/\s]+\/[^/\s]+$/.test(repo)) {
         const results: Array<{ path: string; ok: boolean; status: number }> = [];
+        let anyRefreshed = false;
         for (const f of files) {
           const filePath = typeof f?.path === 'string' ? f.path.replace(/^\/+/, '') : '';
           const fileContent = typeof f?.content === 'string' ? f.content : '';
           if (!filePath) continue;
           const endpoint = `https://api.github.com/repos/${repo}/contents/${filePath}`;
           let sha: string | undefined;
-          const existingResp = await fetch(`${endpoint}?ref=${encodeURIComponent(branch)}`, {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/vnd.github+json',
-            },
-          });
-          if (existingResp.ok) {
-            const existing = (await existingResp.json()) as { sha?: string };
+          const existingFetch = await githubApiFetch(
+            `${endpoint}?ref=${encodeURIComponent(branch)}`,
+            { method: 'GET' },
+            { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+          );
+          if (existingFetch?.autoRefreshed) anyRefreshed = true;
+          if (existingFetch?.response.ok) {
+            const existing = (await existingFetch.response.json()) as { sha?: string };
             sha = existing.sha;
           }
-          const putResp = await fetch(endpoint, {
-            method: 'PUT',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/vnd.github+json',
-              'Content-Type': 'application/json',
+          const putFetch = await githubApiFetch(
+            endpoint,
+            {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: commitMessage,
+                content: Buffer.from(fileContent, 'utf8').toString('base64'),
+                branch,
+                ...(sha ? { sha } : {}),
+              }),
             },
-            body: JSON.stringify({
-              message: commitMessage,
-              content: Buffer.from(fileContent, 'utf8').toString('base64'),
-              branch,
-              ...(sha ? { sha } : {}),
-            }),
+            { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+          );
+          if (putFetch?.autoRefreshed) anyRefreshed = true;
+          results.push({
+            path: filePath,
+            ok: Boolean(putFetch?.response.ok),
+            status: putFetch?.response.status ?? 401,
           });
-          results.push({ path: filePath, ok: putResp.ok, status: putResp.status });
         }
         const allOk = results.length > 0 && results.every((r) => r.ok);
         return finish(
@@ -591,6 +596,7 @@ export async function executeMcpToolCall(
           {
             live: true,
             auth_method: gh.verified ? 'pkce' : 'github_token',
+            auto_refreshed: anyRefreshed,
             repo,
             branch,
             results,
@@ -658,24 +664,30 @@ export async function executeMcpToolCall(
           : undefined;
 
       try {
-        const resp = await fetch('https://api.github.com/user/repos', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/vnd.github+json',
-            'Content-Type': 'application/json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'User-Agent': 'Cortex-MCP-Gateway',
+        const fetched = await githubApiFetch(
+          'https://api.github.com/user/repos',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: rawName,
+              ...(description ? { description } : {}),
+              ...(homepage ? { homepage } : {}),
+              private: isPrivate,
+              auto_init: autoInit,
+            }),
           },
-          body: JSON.stringify({
-            name: rawName,
-            ...(description ? { description } : {}),
-            ...(homepage ? { homepage } : {}),
-            private: isPrivate,
-            auto_init: autoInit,
-          }),
-        });
-
+          { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+        );
+        if (!fetched) {
+          return finish(
+            false,
+            { live: false, error: 'Live GitHub OAuth access token is required.' },
+            'Blocked create_repository — no live GitHub token',
+            'warning',
+          );
+        }
+        const resp = fetched.response;
         const payload = (await resp.json()) as {
           id?: number;
           name?: string;
@@ -750,14 +762,20 @@ export async function executeMcpToolCall(
         );
       }
       try {
-        const resp = await fetch(`https://api.github.com/repos/${repo}`, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'User-Agent': 'Cortex-MCP-Gateway',
-          },
-        });
+        const fetched = await githubApiFetch(
+          `https://api.github.com/repos/${repo}`,
+          { method: 'GET' },
+          { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+        );
+        if (!fetched) {
+          return finish(
+            false,
+            { live: false, error: 'Live GitHub OAuth token is required.' },
+            'Blocked get_repository_status — no live GitHub token',
+            'warning',
+          );
+        }
+        const resp = fetched.response;
         const data = (await resp.json()) as {
           id?: number;
           full_name?: string;
@@ -1160,17 +1178,17 @@ export async function executeMcpToolCall(
               parseNumericRepoId(proj?.link?.repoId);
 
             if (!resolvedRepoId && effectiveRepo && /^[^/\s]+\/[^/\s]+$/.test(effectiveRepo)) {
-              const ghToken = resolveGithubToken(ctx);
               try {
-                const ghHeaders: Record<string, string> = {
-                  Accept: 'application/vnd.github+json',
-                  'X-GitHub-Api-Version': '2022-11-28',
-                  'User-Agent': 'Cortex-MCP-Gateway',
-                };
-                if (ghToken) ghHeaders['Authorization'] = `Bearer ${ghToken}`;
-                const ghResp = await fetch(`https://api.github.com/repos/${effectiveRepo}`, {
-                  headers: ghHeaders,
-                });
+                const ghFetch = await githubApiFetch(
+                  `https://api.github.com/repos/${effectiveRepo}`,
+                  { method: 'GET' },
+                  { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+                );
+                const ghResp =
+                  ghFetch?.response ??
+                  (await fetch(`https://api.github.com/repos/${effectiveRepo}`, {
+                    headers: buildGithubHeaders(null),
+                  }));
                 if (ghResp.ok) {
                   const ghRepoData = (await ghResp.json()) as { id?: number };
                   resolvedRepoId = parseNumericRepoId(ghRepoData.id);

@@ -3,6 +3,7 @@ import { getDisposableProject, listDisposableProjects } from './cortexStore.ts';
 import { getFirebaseProjectId } from './firebaseAuth.ts';
 import { EXTERNAL_MCPS, PRIMARY_MCPS } from './registry.ts';
 import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from './browserWorker.ts';
+import { validatePublicHttpUrl } from './cortex4Core.ts';
 
 export interface PlatformHandlerContext {
   toolName: string;
@@ -64,15 +65,8 @@ function str(args: Record<string, unknown>, ...keys: string[]): string {
 }
 
 function normalizeHttpUrl(raw: string): string | null {
-  if (!raw) return null;
-  const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
+  const checked = validatePublicHttpUrl(raw);
+  return checked.ok && checked.url ? checked.url : null;
 }
 
 async function fetchLiveUrl(url: string, timeoutMs = 8000): Promise<{

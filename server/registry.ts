@@ -561,6 +561,69 @@ export const GATEWAY_TOOL_DEFINITIONS: GatewayToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'cortex4.get_architecture_overview',
+    description:
+      'Runs a real static scan of the active project workspace, returning detected languages, frameworks, package manager, entry points, API routes, server modules, UI components, and dependency counts.',
+    module: 'framework_intelligence',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        refresh: { type: 'boolean', default: false },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cortex4.discover_tools',
+    description:
+      'Searches the centralized Cortex 4.0 Tool Registry by keyword, capability domain, or execution mode without loading every tool description into context.',
+    module: 'gateway_auth',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        domain: { type: 'string' },
+        execution_mode: { type: 'string', enum: ['read', 'write', 'execute', 'deploy', 'destructive'] },
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 25 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cortex4.get_security_report',
+    description:
+      'Runs a secret-free security report (pattern metadata only, never secret values), environment key readiness check, configuration audit, and approval policy matrix.',
+    module: 'security_quality',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cortex4.get_observability_snapshot',
+    description:
+      'Returns real MCP execution counts, success/error rates, avg/p95 latency, per-domain telemetry breakdown, pending approvals, and OpenTelemetry-compatible spans.',
+    module: 'observability',
+    permission: 'read',
+    mutating: false,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
 ];
 
 export const CORTEX_PLATFORM_TOOLS: PlatformToolMeta[] = [

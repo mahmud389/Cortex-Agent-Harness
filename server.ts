@@ -32,6 +32,7 @@ import { executeMcpToolCall, handleJsonRpcMessage } from './server/mcpRouter.ts'
 import { verifyFirebaseBearerToken } from './server/firebaseAuth.ts';
 import { verifyPersonalBearerToken } from './server/oauthHelpers.ts';
 import { EXTERNAL_MCPS, PRIMARY_MCPS } from './server/registry.ts';
+import { handleCortex4Route } from './server/cortex4Routes.ts';
 
 dotenv.config();
 
@@ -386,6 +387,28 @@ app.delete('/api/tokens/:id', (req, res) => {
 // Activity history
 app.get('/api/history', (_req, res) => {
   res.json({ events: getActivityEvents() });
+});
+
+// Cortex 4.0 Engineering Infrastructure routes (shared handler with api/router.ts)
+app.all(/^\/api\/v4\/.+/, async (req, res) => {
+  try {
+    const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const parsed = new URL(req.originalUrl || req.url, 'http://localhost');
+    const body =
+      req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const v4 = await handleCortex4Route({
+      pathname: parsed.pathname.replace(/\/+$/, ''),
+      method: req.method.toUpperCase(),
+      searchParams: parsed.searchParams,
+      body,
+      firebaseUser,
+    });
+    res.status(v4.status).json(v4.data ?? {});
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected Cortex 4.0 error' });
+  }
 });
 
 // Mount Vite in dev or dist/ in production on port 3000

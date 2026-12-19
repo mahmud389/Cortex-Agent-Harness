@@ -1,14 +1,21 @@
 import {
+  Activity,
+  Bot,
   Compass,
+  Cpu,
   FolderOpen,
+  Globe,
   History,
+  KeyRound,
   Layers,
+  LayoutDashboard,
   LogOut,
   Moon,
   PanelLeftClose,
   Plus,
   Search,
   Server,
+  ShieldCheck,
   Sun,
   Terminal,
   X,
@@ -33,13 +40,38 @@ interface SidebarProps {
   userName: string;
 }
 
-const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof Server }> = [
-  { id: 'hub', label: 'MCP Hub', icon: Server },
-  { id: 'explore', label: 'Explore', icon: Compass },
-  { id: 'terminal', label: 'Terminal', icon: Terminal },
-  { id: 'library', label: 'Library', icon: Layers },
-  { id: 'files', label: 'Files', icon: FolderOpen },
-  { id: 'history', label: 'History', icon: History },
+const NAV_GROUPS: Array<{
+  title: string;
+  items: Array<{ id: AppView; label: string; icon: typeof Server }>;
+}> = [
+  {
+    title: 'Workspace',
+    items: [
+      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+      { id: 'hub', label: 'Projects & MCP Hub', icon: Server },
+      { id: 'terminal', label: 'Terminal', icon: Terminal },
+      { id: 'files', label: 'Source Control', icon: FolderOpen },
+      { id: 'browser', label: 'Browser Lab', icon: Globe },
+      { id: 'agents', label: 'Agent Studio', icon: Bot },
+    ],
+  },
+  {
+    title: 'Engineering',
+    items: [
+      { id: 'intelligence', label: 'Project Intelligence', icon: Cpu },
+      { id: 'security', label: 'Security Center', icon: ShieldCheck },
+      { id: 'observability', label: 'Observability', icon: Activity },
+      { id: 'library', label: 'Brain & Library', icon: Layers },
+    ],
+  },
+  {
+    title: 'System',
+    items: [
+      { id: 'explore', label: 'Tool Registry', icon: Compass },
+      { id: 'oauth', label: 'MCP & OAuth', icon: KeyRound },
+      { id: 'history', label: 'Audit Logs', icon: History },
+    ],
+  },
 ];
 
 export function Sidebar({
@@ -73,11 +105,16 @@ export function Sidebar({
       <div className="px-4 h-14 flex items-center justify-between border-b border-neutral-200/70 dark:border-neutral-900">
         <button
           type="button"
-          onClick={() => handleSelect('chat')}
-          className="cursor-pointer focus:outline-none"
-          title="Cortex Home"
+          onClick={() => handleSelect('overview')}
+          className="cursor-pointer focus:outline-none flex items-center gap-2"
+          title="Cortex 4.0 Overview"
         >
           <CortexLogo size="sm" showText={isMobileDrawer || !collapsed} />
+          {(isMobileDrawer || !collapsed) && (
+            <span className="text-[10px] font-mono text-neutral-500 border border-neutral-200 dark:border-neutral-800 rounded px-1 py-0.5">
+              4.0
+            </span>
+          )}
         </button>
         {isMobileDrawer ? (
           <button
@@ -113,13 +150,13 @@ export function Sidebar({
           className="w-full h-9 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >
           <Plus size={15} strokeWidth={2.2} />
-          {(isMobileDrawer || !collapsed) && <span className="whitespace-nowrap">New chat</span>}
+          {(isMobileDrawer || !collapsed) && <span className="whitespace-nowrap">AI Workspace</span>}
         </button>
       </div>
 
       {/* Search */}
       {(isMobileDrawer || !collapsed) && (
-        <div className="px-3 pb-3">
+        <div className="px-3 pb-2">
           <div className="relative">
             <Search
               size={13}
@@ -129,7 +166,7 @@ export function Sidebar({
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search chats"
+              placeholder="Filter navigation"
               className="w-full h-8 pl-8 pr-9 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs text-black dark:text-[#ededed] placeholder:text-neutral-500 focus:outline-none focus:border-black dark:focus:border-neutral-500 transition-colors"
             />
             <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-neutral-500 pointer-events-none">
@@ -139,57 +176,45 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Navigation */}
-      <nav className="px-2 space-y-0.5 flex-1 overflow-y-auto">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = activeView === item.id;
+      {/* Grouped Navigation */}
+      <nav className="px-2 py-1 space-y-4 flex-1 overflow-y-auto">
+        {NAV_GROUPS.map((group) => {
+          const visible = searchQuery.trim()
+            ? group.items.filter((i) =>
+                i.label.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+              )
+            : group.items;
+          if (visible.length === 0) return null;
           return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => handleSelect(item.id)}
-              title={item.label}
-              className={`w-full h-9 px-2.5 rounded-md flex items-center gap-2.5 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                active
-                  ? 'bg-neutral-200/70 dark:bg-neutral-900 text-black dark:text-white'
-                  : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900/60 hover:text-black dark:hover:text-white'
-              }`}
-            >
-              <Icon size={15} className="shrink-0" />
-              {(isMobileDrawer || !collapsed) && <span>{item.label}</span>}
-            </button>
+            <div key={group.title} className="space-y-0.5">
+              {(isMobileDrawer || !collapsed) && (
+                <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-[0.08em] text-neutral-500">
+                  {group.title}
+                </div>
+              )}
+              {visible.map((item) => {
+                const Icon = item.icon;
+                const active = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelect(item.id)}
+                    title={item.label}
+                    className={`w-full h-8 px-2.5 rounded-md flex items-center gap-2.5 text-[12.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-neutral-200/80 dark:bg-neutral-900 text-black dark:text-white'
+                        : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900/60 hover:text-black dark:hover:text-white'
+                    }`}
+                  >
+                    <Icon size={14} className="shrink-0" />
+                    {(isMobileDrawer || !collapsed) && <span className="truncate">{item.label}</span>}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
-
-        {(isMobileDrawer || !collapsed) && (
-          <div className="pt-5 px-2.5 space-y-3">
-            <div>
-              <div className="text-[11px] font-medium text-neutral-500 mb-1">Today</div>
-              <button
-                type="button"
-                onClick={() => handleSelect('chat')}
-                className={`w-full text-left px-2 py-1.5 rounded-md text-xs truncate cursor-pointer transition-colors ${
-                  activeView === 'chat'
-                    ? 'bg-neutral-200/70 dark:bg-neutral-900 text-black dark:text-white font-medium'
-                    : 'text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900/60'
-                }`}
-              >
-                New chat
-              </button>
-            </div>
-            <div>
-              <div className="text-[11px] font-medium text-neutral-500 mb-1">7 days</div>
-              <button
-                type="button"
-                onClick={() => handleSelect('hub')}
-                className="w-full text-left px-2 py-1.5 rounded-md text-xs text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900/60 truncate cursor-pointer transition-colors"
-              >
-                MCP Gateway Setup
-              </button>
-            </div>
-          </div>
-        )}
       </nav>
 
       {/* Footer User Row */}

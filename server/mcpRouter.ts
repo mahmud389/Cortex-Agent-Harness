@@ -33,6 +33,12 @@ import {
   getGithubReauthUrl,
   githubApiFetch,
 } from './githubAuth.ts';
+import {
+  discoverToolsV4,
+  getObservabilitySnapshot,
+  recordExecutionSpan,
+} from './cortex4Core.ts';
+import { runProjectIntelligenceScan, runSecurityReport } from './cortex4Intel.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -182,17 +188,66 @@ export async function executeMcpToolCall(
     summary: string,
     status: 'ok' | 'warning' | 'error' = ok ? 'ok' : 'error',
   ) => {
+    const durationMs = Math.max(1, Date.now() - started);
+    const sourceLabel = ctx.firebaseUser?.email || ctx.bearerTokenLabel || ctx.source;
     recordActivityEvent({
-      source: ctx.firebaseUser?.email || ctx.bearerTokenLabel || ctx.source,
+      source: sourceLabel,
       tool: name,
       status,
       summary,
-      durationMs: Math.max(1, Date.now() - started),
+      durationMs,
+    });
+    recordExecutionSpan({
+      tool: name,
+      source: sourceLabel,
+      ok,
+      durationMs,
+      errorMessage: !ok && typeof data['error'] === 'string' ? data['error'] : undefined,
     });
     return { ok, isError: !ok, data };
   };
 
   switch (name) {
+    case 'cortex4.get_architecture_overview': {
+      const report = runProjectIntelligenceScan(Boolean(args['refresh']));
+      return finish(
+        true,
+        report as unknown as Record<string, unknown>,
+        `Cortex 4.0 scanned ${report.total_files_scanned} files (${report.frameworks.join(', ')})`,
+      );
+    }
+
+    case 'cortex4.discover_tools': {
+      const result = discoverToolsV4({
+        query: typeof args['query'] === 'string' ? args['query'] : undefined,
+        domain: typeof args['domain'] === 'string' ? args['domain'] : undefined,
+        executionMode: typeof args['execution_mode'] === 'string' ? args['execution_mode'] : undefined,
+        limit: typeof args['limit'] === 'number' ? args['limit'] : 25,
+      });
+      return finish(
+        true,
+        result as unknown as Record<string, unknown>,
+        `Discovered ${result.total_matched}/${result.total_registered} Cortex 4.0 tools`,
+      );
+    }
+
+    case 'cortex4.get_security_report': {
+      const report = runSecurityReport();
+      return finish(
+        true,
+        report as unknown as Record<string, unknown>,
+        `Security report: ${report.secret_exposure_scan.findings_count} findings across ${report.secret_exposure_scan.files_scanned} files`,
+      );
+    }
+
+    case 'cortex4.get_observability_snapshot': {
+      const snap = getObservabilitySnapshot();
+      return finish(
+        true,
+        snap as unknown as Record<string, unknown>,
+        `Observability snapshot: ${snap.total_executions} tracked calls (${snap.avg_latency_ms}ms avg)`,
+      );
+    }
     case 'cortex.get_platform_status':
     case 'get_system_health': {
       const gh = resolveGithubStatus(ctx);

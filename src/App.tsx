@@ -12,6 +12,12 @@ import { OAuthCenter } from './components/OAuthCenter';
 import { LandingPage } from './components/LandingPage';
 import { DisposableProjectView } from './components/DisposableProjectView';
 import { CortexLogo } from './components/CortexLogo';
+import { OverviewDashboard } from './components/OverviewDashboard';
+import { ProjectIntelView } from './components/ProjectIntelView';
+import { AgentStudioView } from './components/AgentStudioView';
+import { BrowserLabView } from './components/BrowserLabView';
+import { SecurityCenterView } from './components/SecurityCenterView';
+import { ObservabilityView } from './components/ObservabilityView';
 import { useFirebaseAuth } from './context/FirebaseContext';
 import { callMcpRpc, callMcpTool } from './lib/mcpClient';
 import {
@@ -68,7 +74,7 @@ function loadLocal<T>(key: string, fallback: T): T {
 export default function App() {
   const { user, authReady, signingIn, authError, signInWithGoogle, signOutUser, getFreshIdToken } = useFirebaseAuth();
   const [activeView, setActiveView] = useState<AppView>(() =>
-    window.location.pathname === '/oauth/authorize' ? 'oauth' : 'hub',
+    window.location.pathname === '/oauth/authorize' ? 'oauth' : 'overview',
   );
   const [isDark, setIsDark] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -305,7 +311,7 @@ export default function App() {
     setFiles((prev) => prev.filter((f) => f.path !== path));
   };
 
-  const handleGoogleSignIn = async (targetView: AppView = 'hub') => {
+  const handleGoogleSignIn = async (targetView: AppView = 'overview') => {
     const signedInUser = await signInWithGoogle();
     if (signedInUser) {
       setActiveView(targetView);
@@ -421,6 +427,27 @@ export default function App() {
         </div>
 
         <div className="flex-1 flex min-h-0 overflow-hidden">
+
+      {activeView === 'overview' && (
+        <OverviewDashboard
+          onNavigate={setActiveView}
+          getFreshIdToken={getFreshIdToken}
+        />
+      )}
+
+      {activeView === 'intelligence' && (
+        <ProjectIntelView getFreshIdToken={getFreshIdToken} />
+      )}
+
+      {activeView === 'agents' && (
+        <AgentStudioView getFreshIdToken={getFreshIdToken} />
+      )}
+
+      {activeView === 'browser' && <BrowserLabView />}
+
+      {activeView === 'security' && <SecurityCenterView />}
+
+      {activeView === 'observability' && <ObservabilityView />}
 
       {activeView === 'chat' && (
         <ChatView

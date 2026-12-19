@@ -53,6 +53,7 @@ import {
   type CustomMcpAuthMode,
 } from '../server/cortexStore.ts';
 import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from '../server/browserWorker.ts';
+import { handleCortex4Route } from '../server/cortex4Routes.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -931,6 +932,22 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       const deleted = id ? deleteDisposableProject(id, firebaseUser?.uid ?? null) : false;
       sendJson(res, deleted ? 200 : 404, { ok: deleted, id });
       return;
+    }
+
+    if (pathname.startsWith('/api/v4/')) {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const body = method === 'GET' || method === 'DELETE' ? {} : await readJsonBody(req);
+      const v4 = await handleCortex4Route({
+        pathname,
+        method,
+        searchParams: parsed.searchParams,
+        body,
+        firebaseUser,
+      });
+      if (v4.handled) {
+        sendJson(res, v4.status, v4.data ?? {});
+        return;
+      }
     }
 
     sendJson(res, 404, { error: `Unknown route: ${method} ${pathname}` });

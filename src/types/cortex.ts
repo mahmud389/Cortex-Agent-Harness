@@ -1,5 +1,6 @@
 export type AppView =
   | 'landing'
+  | 'overview'
   | 'oauth'
   | 'chat'
   | 'hub'
@@ -7,7 +8,12 @@ export type AppView =
   | 'terminal'
   | 'library'
   | 'files'
-  | 'history';
+  | 'history'
+  | 'intelligence'
+  | 'agents'
+  | 'browser'
+  | 'security'
+  | 'observability';
 
 export interface McpServerItem {
   id: string;

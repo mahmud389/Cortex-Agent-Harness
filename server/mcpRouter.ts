@@ -86,6 +86,93 @@ export interface McpCallContext {
   cookieSessionId?: string | null;
   baseUrl?: string;
   firebaseIdToken?: string | null;
+  _dispatchDepth?: number;
+}
+
+const KNOWN_ALIAS_TO_TOOL: Record<string, string> = {
+  create_app: 'cortex.create_project',
+  create_project: 'cortex.create_project',
+  list_apps: 'cortex.list_projects',
+  list_account_apps: 'cortex.list_projects',
+  list_projects: 'cortex.list_projects',
+  read_app: 'cortex.get_project',
+  read_account_app: 'get_project',
+  get_project: 'get_project',
+  export_project: 'export_project',
+  patch_account_app_file: 'write_project_file',
+  write_project_file: 'write_project_file',
+  delete_project: 'cortex.delete_project',
+  revoke_project: 'cortex.revoke_project',
+  search_projects: 'cortex.search_projects',
+  sandbox_capabilities: 'cortex.sandbox_capabilities',
+  sandbox_run_python: 'cortex.sandbox_run_python',
+  sandbox_exec: 'cortex.sandbox_exec',
+  sandbox_write_file: 'cortex.sandbox_write_file',
+  sandbox_list_files: 'cortex.sandbox_list_files',
+  sandbox_read_file: 'cortex.sandbox_read_file',
+  sandbox_analyze_media: 'cortex.sandbox_analyze_media',
+  sandbox_attach_project: 'cortex.sandbox_attach_project',
+  sandbox_export_project: 'cortex.sandbox_export_project',
+  run_sandbox_terminal: 'run_sandbox_terminal',
+  list_repos: 'github.list_repos',
+  verify_pkce_connection: 'github.verify_pkce_connection',
+  push_files: 'github.push_files',
+  create_repo: 'github.create_repo',
+  verify_client_id_connection: 'vercel.verify_client_id_connection',
+  deploy_project: 'vercel.deploy_project',
+};
+
+function resolveDispatchTarget(mcpId: string, rawTool: string): string | null {
+  const tool = rawTool.trim();
+  if (!tool) return null;
+  if (tool === 'cortex.invoke_external_mcp' || tool === 'invoke_external_mcp') return null;
+
+  const gatewayNames = new Set(GATEWAY_TOOL_DEFINITIONS.map((t) => t.name));
+  const platformNames = new Set(CORTEX_PLATFORM_TOOLS.map((t) => t.name));
+  const isCallable = (name: string) =>
+    name !== 'cortex.invoke_external_mcp' &&
+    (gatewayNames.has(name) || platformNames.has(name) || Boolean(KNOWN_ALIAS_TO_TOOL[name]));
+
+  const candidates: string[] = [];
+  if (tool === 'cortex.create_project' || tool === 'cortex.list_projects' || tool === 'cortex.get_project' || tool === 'cortex.write_project_file') {
+    // Map normalized cortex.* names to actual switch cases
+    candidates.push(tool.replace(/^cortex\./, ''));
+  }
+  candidates.push(tool);
+  if (KNOWN_ALIAS_TO_TOOL[tool]) {
+    const mapped = KNOWN_ALIAS_TO_TOOL[tool];
+    candidates.push(mapped);
+    if (mapped.startsWith('cortex.') && !gatewayNames.has(mapped)) {
+      candidates.push(mapped.replace(/^cortex\./, ''));
+    }
+  }
+  if (mcpId === 'cortex' && !tool.startsWith('cortex.')) {
+    candidates.push(`cortex.${tool}`);
+  }
+  if (mcpId === 'github' && !tool.startsWith('github.')) {
+    candidates.push(`github.${tool}`);
+  }
+  if (mcpId === 'vercel' && !tool.startsWith('vercel.')) {
+    candidates.push(`vercel.${tool}`);
+  }
+  if (mcpId === 'terminal') {
+    if (tool === 'exec' || tool === 'run' || tool === 'run_command' || tool === 'terminal.exec') {
+      candidates.push('cortex.sandbox_exec');
+    } else if (tool === 'python' || tool === 'run_python' || tool === 'terminal.python') {
+      candidates.push('cortex.sandbox_run_python');
+    }
+  }
+  if (mcpId === 'filesystem') {
+    if (tool === 'list_files' || tool === 'fs.list_files') candidates.push('cortex.sandbox_list_files');
+    if (tool === 'read_file' || tool === 'fs.read_file') candidates.push('cortex.sandbox_read_file');
+    if (tool === 'write_file' || tool === 'fs.write_file') candidates.push('cortex.sandbox_write_file');
+  }
+
+  for (const cand of candidates) {
+    if (cand === 'cortex.get_project') continue; // switch uses get_project / read_account_app / export_project
+    if (isCallable(cand)) return cand;
+  }
+  return null;
 }
 
 function resolveBaseUrl(ctx: McpCallContext): string {
@@ -2023,7 +2110,8 @@ export async function executeMcpToolCall(
       );
     }
 
-    case 'cortex.sandbox_capabilities': {
+    case 'cortex.sandbox_capabilities':
+    case 'sandbox_capabilities': {
       const caps = getSandboxCapabilities(Boolean(args['refresh']));
       return finish(
         true,
@@ -2032,16 +2120,29 @@ export async function executeMcpToolCall(
       );
     }
 
-    case 'cortex.sandbox_run_python': {
+    case 'cortex.sandbox_run_python':
+    case 'sandbox_run_python': {
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
           : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+      const code =
+        typeof args['code'] === 'string'
+          ? args['code']
+          : typeof args['script'] === 'string'
+            ? args['script']
+            : undefined;
+      const timeoutMs =
+        typeof args['timeout_ms'] === 'number'
+          ? args['timeout_ms']
+          : typeof args['timeout'] === 'number'
+            ? args['timeout']
+            : undefined;
       const result = await runSandboxPython(sessionId, {
-        code: typeof args['code'] === 'string' ? args['code'] : undefined,
+        code,
         scriptPath: typeof args['script_path'] === 'string' ? args['script_path'] : undefined,
         args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
-        timeoutMs: typeof args['timeout_ms'] === 'number' ? args['timeout_ms'] : undefined,
+        timeoutMs,
       });
       return finish(
         result.ok,
@@ -2053,8 +2154,74 @@ export async function executeMcpToolCall(
       );
     }
 
-    case 'cortex.sandbox_exec': {
-      const command = typeof args['command'] === 'string' ? args['command'] : '';
+    case 'run_sandbox_terminal': {
+      const sessionId =
+        typeof args['session_id'] === 'string' && args['session_id'].trim()
+          ? args['session_id'].trim()
+          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+      const language = typeof args['language'] === 'string' ? args['language'].toLowerCase().trim() : '';
+      const rawCode =
+        typeof args['code'] === 'string'
+          ? args['code']
+          : typeof args['script'] === 'string'
+            ? args['script']
+            : '';
+      const rawCommand =
+        typeof args['command'] === 'string'
+          ? args['command']
+          : typeof args['cmd'] === 'string'
+            ? args['cmd']
+            : '';
+      const timeoutMs =
+        typeof args['timeout_ms'] === 'number'
+          ? args['timeout_ms']
+          : typeof args['timeout'] === 'number'
+            ? args['timeout']
+            : undefined;
+
+      if (language === 'python' || (rawCode && !rawCommand)) {
+        const result = await runSandboxPython(sessionId, {
+          code: rawCode || rawCommand,
+          args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
+          timeoutMs,
+        });
+        return finish(
+          result.ok,
+          { session_id: sessionId, runtime: 'python', ...result },
+          result.ok
+            ? `Python executed via run_sandbox_terminal in ${sessionId} (${result.durationMs}ms)`
+            : `Python failed via run_sandbox_terminal: ${result.error || `exit ${result.exitCode}`}`,
+          result.ok ? 'ok' : 'warning',
+        );
+      }
+
+      if (!rawCommand.trim()) {
+        return finish(
+          false,
+          { ok: false, session_id: sessionId, error: 'Provide "command" (or "code" with language="python").' },
+          'Missing command for run_sandbox_terminal',
+        );
+      }
+
+      const result = await runSandboxCommand(sessionId, rawCommand, timeoutMs);
+      return finish(
+        result.ok,
+        { session_id: sessionId, runtime: 'shell', ...result },
+        result.ok
+          ? `Executed "${rawCommand.slice(0, 60)}" in ${sessionId} (${result.durationMs}ms)`
+          : `Sandbox terminal command failed: ${result.error || `exit ${result.exitCode}`}`,
+        result.ok ? 'ok' : 'warning',
+      );
+    }
+
+    case 'cortex.sandbox_exec':
+    case 'sandbox_exec': {
+      const command =
+        typeof args['command'] === 'string'
+          ? args['command']
+          : typeof args['cmd'] === 'string'
+            ? args['cmd']
+            : '';
       if (!command.trim()) {
         return finish(false, { ok: false, error: '"command" is required.' }, 'Missing sandbox command');
       }
@@ -2077,7 +2244,8 @@ export async function executeMcpToolCall(
       );
     }
 
-    case 'cortex.sandbox_write_file': {
+    case 'cortex.sandbox_write_file':
+    case 'sandbox_write_file': {
       const filePath = typeof args['path'] === 'string' ? args['path'].trim() : '';
       if (!filePath) {
         return finish(false, { ok: false, error: '"path" is required.' }, 'Missing sandbox file path');
@@ -2105,7 +2273,8 @@ export async function executeMcpToolCall(
       }
     }
 
-    case 'cortex.sandbox_list_files': {
+    case 'cortex.sandbox_list_files':
+    case 'sandbox_list_files': {
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
@@ -2118,7 +2287,8 @@ export async function executeMcpToolCall(
       );
     }
 
-    case 'cortex.sandbox_read_file': {
+    case 'cortex.sandbox_read_file':
+    case 'sandbox_read_file': {
       const filePath = typeof args['path'] === 'string' ? args['path'].trim() : '';
       const sessionId = typeof args['session_id'] === 'string' ? args['session_id'].trim() : '';
       if (!sessionId || !filePath) {
@@ -2140,7 +2310,8 @@ export async function executeMcpToolCall(
       }
     }
 
-    case 'cortex.sandbox_analyze_media': {
+    case 'cortex.sandbox_analyze_media':
+    case 'sandbox_analyze_media': {
       const filePath = typeof args['path'] === 'string' ? args['path'].trim() : '';
       const sessionId = typeof args['session_id'] === 'string' ? args['session_id'].trim() : '';
       if (!sessionId || !filePath) {
@@ -2165,7 +2336,8 @@ export async function executeMcpToolCall(
       }
     }
 
-    case 'cortex.sandbox_attach_project': {
+    case 'cortex.sandbox_attach_project':
+    case 'sandbox_attach_project': {
       const projectId = typeof args['project_id'] === 'string' ? args['project_id'].trim() : '';
       if (!projectId) {
         return finish(false, { ok: false, error: '"project_id" is required.' }, 'Missing project_id');
@@ -2209,7 +2381,8 @@ export async function executeMcpToolCall(
       );
     }
 
-    case 'cortex.sandbox_export_project': {
+    case 'cortex.sandbox_export_project':
+    case 'sandbox_export_project': {
       const sessionId = typeof args['session_id'] === 'string' ? args['session_id'].trim() : '';
       if (!sessionId) {
         return finish(false, { ok: false, error: '"session_id" is required.' }, 'Missing session_id');
@@ -2351,8 +2524,23 @@ export async function executeMcpToolCall(
       if (!mcp) {
         return finish(
           false,
-          { error: `Unknown external MCP "${mcpId}". Valid IDs: ${EXTERNAL_MCPS.map((m) => m.id).join(', ')}` },
+          { ok: false, error: `Unknown external MCP "${mcpId}". Valid IDs: ${EXTERNAL_MCPS.map((m) => m.id).join(', ')}` },
           `Unknown external MCP "${mcpId}"`,
+        );
+      }
+      if (!toolName) {
+        return finish(
+          false,
+          { ok: false, error: '"tool" is required for cortex.invoke_external_mcp.', sample_tools: mcp.sampleTools },
+          `Missing tool name for ${mcp.id}`,
+        );
+      }
+      if ((ctx._dispatchDepth ?? 0) >= 2 || toolName === 'cortex.invoke_external_mcp' || toolName === 'invoke_external_mcp') {
+        return finish(
+          false,
+          { ok: false, error: 'Recursive invocation of cortex.invoke_external_mcp is not allowed.' },
+          'Blocked recursive cortex.invoke_external_mcp call',
+          'warning',
         );
       }
       if (mcp.id === 'github') {
@@ -2360,7 +2548,7 @@ export async function executeMcpToolCall(
         if (!gh.verified && !gh.live_token_available) {
           return finish(
             false,
-            { error: 'GitHub PKCE consent must be verified before invoking GitHub MCP tools.', details: gh },
+            { ok: false, error: 'GitHub PKCE consent must be verified before invoking GitHub MCP tools.', details: gh },
             `Blocked ${mcp.id}.${toolName} — PKCE required`,
             'warning',
           );
@@ -2371,25 +2559,67 @@ export async function executeMcpToolCall(
         if (!vc.verified) {
           return finish(
             false,
-            { error: 'VERCEL_TOKEN must be configured before invoking Vercel MCP tools.', details: vc },
+            { ok: false, error: 'VERCEL_TOKEN must be configured before invoking Vercel MCP tools.', details: vc },
             `Blocked ${mcp.id}.${toolName} — Vercel Token required`,
             'warning',
           );
         }
       }
+
+      const rawParams = args['params'] ?? args['arguments'] ?? args['args'];
+      const forwardedParams =
+        rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)
+          ? (rawParams as Record<string, unknown>)
+          : {};
+
+      const resolvedTool = resolveDispatchTarget(mcp.id, toolName);
+      if (!resolvedTool) {
+        return finish(
+          false,
+          {
+            ok: false,
+            routed_via: '/api/mcp',
+            external_mcp: mcp.id,
+            display_name: mcp.name,
+            tool: toolName,
+            status: 'not_implemented',
+            error: `Tool "${toolName}" is not directly executable under "${mcp.id}". Call it directly via tools/call using its registered name (e.g. ${mcp.sampleTools.join(', ')}).`,
+            sample_tools: mcp.sampleTools,
+          },
+          `No executable handler for ${mcp.id}.${toolName}`,
+          'warning',
+        );
+      }
+
+      const dispatched = await executeMcpToolCall(resolvedTool, forwardedParams, {
+        ...ctx,
+        _dispatchDepth: (ctx._dispatchDepth ?? 0) + 1,
+      });
+      const downstreamStatus =
+        typeof dispatched.data['status'] === 'string'
+          ? dispatched.data['status']
+          : dispatched.ok
+            ? 'executed'
+            : 'error';
       return finish(
-        true,
+        dispatched.ok,
         {
           routed_via: '/api/mcp',
           external_mcp: mcp.id,
           display_name: mcp.name,
           is_primary: mcp.isPrimary,
           tool: toolName,
+          resolved_tool: resolvedTool,
           firebase_uid: ctx.firebaseUser?.uid ?? null,
-          params: args['params'] || {},
-          status: 'routed_ok',
+          dispatch_status: dispatched.ok ? 'executed' : 'error',
+          ...dispatched.data,
+          status: downstreamStatus,
+          result: dispatched.data,
         },
-        `Routed ${mcp.id}.${toolName} through /api/mcp`,
+        dispatched.ok
+          ? `Executed ${mcp.id} → ${resolvedTool} through /api/mcp`
+          : `Failed ${mcp.id} → ${resolvedTool} through /api/mcp`,
+        dispatched.ok ? 'ok' : 'warning',
       );
     }
 
@@ -2522,7 +2752,7 @@ export async function handleJsonRpcMessage(
           protocolVersion: '2025-03-26',
           serverInfo: {
             name: 'cortex-mcp-gateway',
-            version: '1.1.0',
+            version: '4.0.0',
           },
           capabilities: {
             tools: { listChanged: false },

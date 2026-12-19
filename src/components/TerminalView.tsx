@@ -41,6 +41,11 @@ interface SandboxCapabilities {
   node: { available: boolean; version: string | null };
   ffmpeg: { available: boolean; version: string | null };
   ffprobe: { available: boolean; version: string | null };
+  mediaInspector?: {
+    available: boolean;
+    mode: 'ffprobe' | 'builtin_node_header_parser';
+    supportedFormats: string[];
+  };
   limits: {
     maxFileBytes: number;
     maxSessionBytes: number;
@@ -63,7 +68,7 @@ interface SandboxFileInfo {
 
 interface ExecEntry {
   id: string;
-  mode: 'shell' | 'python' | 'media';
+  mode: 'shell' | 'node' | 'python' | 'media';
   title: string;
   stdout: string;
   stderr: string;
@@ -127,7 +132,45 @@ print("Wrote index.html (" + str(len(html)) + " bytes)")`,
   },
 ];
 
-const QUICK_SHELL = ['ls -la', 'find .', 'python3 --version', 'capabilities', 'mcp status', 'verify', 'help'];
+const NODE_TEMPLATES: Array<{ label: string; code: string }> = [
+  {
+    label: 'Inspect workspace',
+    code: `import fs from 'node:fs';
+import crypto from 'node:crypto';
+const files = fs.readdirSync('.').filter((f) => !f.startsWith('.cortex_') && fs.statSync(f).isFile());
+const summary = files.map((f) => {
+  const buf = fs.readFileSync(f);
+  return { path: f, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12) };
+});
+console.log(JSON.stringify({ runtime: process.version, count: summary.length, files: summary }, null, 2));`,
+  },
+  {
+    label: 'Validate JSON & HTML',
+    code: `import fs from 'node:fs';
+for (const f of fs.readdirSync('.').sort()) {
+  if (f.endsWith('.json')) {
+    try { JSON.parse(fs.readFileSync(f, 'utf8')); console.log('[JSON OK]', f); }
+    catch (e) { console.log('[JSON ERR]', f, e.message); }
+  } else if (f.endsWith('.html')) {
+    const html = fs.readFileSync(f, 'utf8');
+    console.log('[HTML]', f, html.length + ' chars, scripts=' + (html.match(/<script/gi) || []).length);
+  }
+}`,
+  },
+  {
+    label: 'Create demo HTML',
+    code: `import fs from 'node:fs';
+const html = \`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cortex Node Sandbox Demo</title>
+<style>body{background:#000;color:#fff;font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0}
+.card{border:1px solid #333;padding:28px;border-radius:12px;text-align:center}</style></head>
+<body><div class="card"><h1>Built in Cortex Node Sandbox</h1><p>Works natively on Vercel & containers.</p></div></body></html>\`;
+fs.writeFileSync('index.html', html, 'utf8');
+console.log('Wrote index.html (' + html.length + ' bytes)');`,
+  },
+];
+
+const QUICK_SHELL = ['ls -la', 'find .', 'node --version', 'capabilities', 'mcp status', 'verify', 'help'];
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -156,13 +199,14 @@ export function TerminalView({
 }: TerminalViewProps) {
   const { user, getFreshIdToken } = useFirebaseAuth();
   const [tab, setTab] = useState<'exec' | 'files' | 'projects'>('exec');
-  const [execMode, setExecMode] = useState<'python' | 'shell'>('python');
+  const [execMode, setExecMode] = useState<'node' | 'python' | 'shell'>('node');
   const [caps, setCaps] = useState<SandboxCapabilities | null>(null);
   const [sessionId, setSessionId] = useState<string>('');
   const [sessionLabel, setSessionLabel] = useState<string>('Sandbox Workspace');
   const [sessionFiles, setSessionFiles] = useState<SandboxFileInfo[]>([]);
   const [command, setCommand] = useState('');
   const [pyCode, setPyCode] = useState(PYTHON_TEMPLATES[0].code);
+  const [nodeCode, setNodeCode] = useState(NODE_TEMPLATES[0].code);
   const [running, setRunning] = useState(false);
   const [logs, setLogs] = useState<ExecEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<SandboxFileInfo | null>(null);
@@ -225,7 +269,11 @@ export function TerminalView({
   useEffect(() => {
     fetch('/api/sandbox/capabilities')
       .then((r) => r.json())
-      .then((d: SandboxCapabilities) => setCaps(d))
+      .then((d: SandboxCapabilities) => {
+        setCaps(d);
+        if (d.python?.available) setExecMode('python');
+        else if (d.node?.available) setExecMode('node');
+      })
       .catch(() => null);
   }, []);
 
@@ -401,6 +449,53 @@ export function TerminalView({
     }
   };
 
+  const runNode = async () => {
+    if (!sessionId || !nodeCode.trim()) return;
+    setRunning(true);
+    try {
+      const headers = await authHeaders(true);
+      const resp = await fetch(`/api/sandbox/sessions/${encodeURIComponent(sessionId)}/node`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ code: nodeCode }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        command?: string;
+        stdout?: string;
+        stderr?: string;
+        error?: string;
+        exitCode?: number | null;
+        durationMs?: number;
+        artifacts?: SandboxFileInfo[];
+        files?: SandboxFileInfo[];
+      };
+      if (Array.isArray(data.files)) setSessionFiles(data.files);
+      appendLog({
+        mode: 'node',
+        title: data.command || 'node',
+        ok: Boolean(data.ok),
+        exitCode: data.exitCode ?? null,
+        durationMs: data.durationMs || 1,
+        stdout: data.stdout || '',
+        stderr: data.error || data.stderr || '',
+        artifacts: data.artifacts,
+      });
+    } catch (err) {
+      appendLog({
+        mode: 'node',
+        title: 'node',
+        ok: false,
+        exitCode: 1,
+        durationMs: 1,
+        stdout: '',
+        stderr: err instanceof Error ? err.message : 'Node.js execution failed',
+      });
+    } finally {
+      setRunning(false);
+    }
+  };
+
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0 || !sessionId) return;
     setUploading(true);
@@ -462,17 +557,20 @@ export function TerminalView({
       });
       const data = (await resp.json()) as {
         ok?: boolean;
+        inspector?: string;
         error?: string;
         metadata?: unknown;
         sha256?: string;
         pythonStats?: unknown;
+        textStats?: unknown;
+        frameExtraction?: { available: boolean; reason?: string };
         extractedFrame?: { path: string; size: number; dataUrl?: string };
         files?: SandboxFileInfo[];
       };
       if (Array.isArray(data.files)) setSessionFiles(data.files);
       appendLog({
         mode: 'media',
-        title: `${extractFrame ? 'ffmpeg extract frame' : 'inspect'} ${file.path}`,
+        title: `${extractFrame ? 'extract frame' : 'inspect'} ${file.path} (${data.inspector || 'auto'})`,
         ok: Boolean(data.ok),
         exitCode: data.ok ? 0 : 1,
         durationMs: 25,
@@ -481,8 +579,11 @@ export function TerminalView({
             file: file.path,
             kind: file.kind,
             size: file.size,
+            inspector: data.inspector,
             sha256: data.sha256,
+            ...(data.textStats ? { textStats: data.textStats } : {}),
             ...(data.pythonStats ? { pythonStats: data.pythonStats } : {}),
+            ...(data.frameExtraction ? { frameExtraction: data.frameExtraction } : {}),
             ...(data.extractedFrame ? { extractedFrame: { path: data.extractedFrame.path, size: data.extractedFrame.size } } : {}),
             ...(data.metadata ? { metadata: data.metadata } : {}),
           },
@@ -600,18 +701,23 @@ export function TerminalView({
               Sandbox Studio
             </h1>
             <p className="text-xs text-neutral-500 mt-1">
-              Isolated Python 3, safe shell, and universal media/file processing shared with your projects and AI clients.
+              Isolated Node.js, Python 3, safe shell, and universal media/file inspection shared with your projects and AI clients.
             </p>
             <div className="flex flex-wrap items-center gap-2 mt-3 text-[11px] font-mono">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#fafafa] dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-black dark:text-neutral-200">
                 <Folder size={12} />
                 {sessionId || 'initializing...'}
               </span>
+              <span className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-black dark:text-neutral-200">
+                {caps?.node.available ? `Node ${caps.node.version || 'ready'}` : 'Node unavailable'}
+              </span>
               <span className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-neutral-500">
                 {caps?.python.available ? caps.python.version || 'Python ready' : 'Python unavailable'}
               </span>
               <span className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-neutral-500">
-                {caps?.ffmpeg.available ? 'ffmpeg + ffprobe ready' : 'ffmpeg unavailable'}
+                {caps?.ffmpeg.available
+                  ? 'ffmpeg + ffprobe ready'
+                  : 'Built-in media header parser'}
               </span>
               <span className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-neutral-500 tabular-nums">
                 {sessionFiles.length} files
@@ -642,7 +748,7 @@ export function TerminalView({
         {/* Navigation Tabs */}
         <div className="flex items-center gap-1 border-b border-neutral-200 dark:border-neutral-800">
           {[
-            { id: 'exec' as const, label: 'Python & Shell', icon: TerminalIcon },
+            { id: 'exec' as const, label: 'Runtime & Shell', icon: TerminalIcon },
             { id: 'files' as const, label: `Files & Media (${sessionFiles.length})`, icon: Upload },
             { id: 'projects' as const, label: `Project Bridge (${disposableProjects.length})`, icon: Share2 },
           ].map((t) => {
@@ -686,6 +792,18 @@ export function TerminalView({
               <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 p-0.5 bg-[#fafafa] dark:bg-[#0a0a0a]">
                 <button
                   type="button"
+                  onClick={() => setExecMode('node')}
+                  className={`px-3 py-1 rounded text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                    execMode === 'node'
+                      ? 'bg-black dark:bg-white text-white dark:text-black'
+                      : 'text-neutral-500 hover:text-black dark:hover:text-white'
+                  }`}
+                >
+                  <Code2 size={12} />
+                  Node.js
+                </button>
+                <button
+                  type="button"
                   onClick={() => setExecMode('python')}
                   className={`px-3 py-1 rounded text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
                     execMode === 'python'
@@ -710,7 +828,20 @@ export function TerminalView({
                 </button>
               </div>
 
-              {execMode === 'python' ? (
+              {execMode === 'node' ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {NODE_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.label}
+                      type="button"
+                      onClick={() => setNodeCode(tpl.code)}
+                      className="px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-600 dark:text-neutral-300 hover:border-black dark:hover:border-neutral-500 cursor-pointer"
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
+                </div>
+              ) : execMode === 'python' ? (
                 <div className="flex flex-wrap gap-1.5">
                   {PYTHON_TEMPLATES.map((tpl) => (
                     <button
@@ -740,6 +871,33 @@ export function TerminalView({
               )}
             </div>
 
+            {execMode === 'node' && (
+              <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-[#050505] overflow-hidden shrink-0">
+                <textarea
+                  value={nodeCode}
+                  onChange={(e) => setNodeCode(e.target.value)}
+                  rows={7}
+                  spellCheck={false}
+                  className="w-full p-3.5 bg-transparent font-mono text-xs text-white focus:outline-none resize-y leading-relaxed"
+                  placeholder="Write Node.js (ESM) code to inspect files, validate JSON/HTML, or generate artifacts..."
+                />
+                <div className="px-3.5 py-2 border-t border-neutral-800 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono text-neutral-500 truncate">
+                    cwd: /tmp/cortex-sandbox/{sessionId} · Node.js ESM · stripped env · max 25s
+                  </span>
+                  <button
+                    type="button"
+                    disabled={running || !sessionId}
+                    onClick={() => void runNode()}
+                    className="h-7 px-3.5 rounded bg-white hover:bg-neutral-200 disabled:opacity-50 text-black text-xs font-mono font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {running ? <RefreshCw size={11} className="animate-spin" /> : <Play size={11} />}
+                    Run Node.js
+                  </button>
+                </div>
+              </div>
+            )}
+
             {execMode === 'python' && (
               <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-[#050505] overflow-hidden shrink-0">
                 <textarea
@@ -753,6 +911,7 @@ export function TerminalView({
                 <div className="px-3.5 py-2 border-t border-neutral-800 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-mono text-neutral-500 truncate">
                     cwd: /tmp/cortex-sandbox/{sessionId} · stripped env · max 25s
+                    {caps && !caps.python.available ? ' · Python unavailable on this host (use Node.js tab)' : ''}
                   </span>
                   <button
                     type="button"
@@ -777,7 +936,7 @@ export function TerminalView({
               <div className="flex-1 overflow-y-auto p-4 font-mono text-xs space-y-4">
                 {logs.length === 0 && (
                   <div className="text-neutral-500">
-                    Run a Python script, execute an allowlisted command, or inspect uploaded images/video/audio/code from the Files &amp; Media tab.
+                    Run Node.js or Python code, execute an allowlisted command, or inspect uploaded images/video/audio/code from the Files &amp; Media tab.
                   </div>
                 )}
 

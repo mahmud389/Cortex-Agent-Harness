@@ -578,7 +578,7 @@ export const GATEWAY_TOOL_DEFINITIONS: GatewayToolDefinition[] = [
   },
   {
     name: 'cortex.sandbox_capabilities',
-    description: 'Reports live sandbox runtimes (Python 3, Node, ffmpeg, ffprobe), limits, and allowlisted commands.',
+    description: 'Reports live sandbox runtimes (Node.js, Python 3, ffmpeg, ffprobe, and built-in pure-JS media/JSON/CSV header inspector), limits, and allowlisted commands.',
     module: 'runtime_build',
     permission: 'read',
     mutating: false,
@@ -586,8 +586,27 @@ export const GATEWAY_TOOL_DEFINITIONS: GatewayToolDefinition[] = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'cortex.sandbox_run_node',
+    description: 'Executes inline Node.js (JavaScript/ESM) code or a script inside an isolated per-session sandbox workspace. Works natively on both Vercel serverless and container runtimes.',
+    module: 'runtime_build',
+    permission: 'execute_safe_commands',
+    mutating: true,
+    requiresApproval: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session_id: { type: 'string' },
+        code: { type: 'string' },
+        script_path: { type: 'string' },
+        args: { type: 'array', items: { type: 'string' } },
+        timeout_ms: { type: 'number' },
+      },
+      additionalProperties: true,
+    },
+  },
+  {
     name: 'cortex.sandbox_run_python',
-    description: 'Executes Python 3 code or a script inside an isolated per-session sandbox workspace with any uploaded text, image, video, audio, or data files.',
+    description: 'Executes Python 3 code or a script inside an isolated per-session sandbox workspace with any uploaded text, image, video, audio, or data files (reports unavailable honestly on minimal serverless hosts without python3).',
     module: 'runtime_build',
     permission: 'execute_safe_commands',
     mutating: true,

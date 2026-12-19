@@ -55,6 +55,7 @@ import {
   listSandboxFiles,
   readSandboxFile,
   runSandboxCommand,
+  runSandboxNode,
   runSandboxPython,
   writeSandboxFile,
 } from './sandboxEngine.ts';
@@ -105,6 +106,7 @@ const KNOWN_ALIAS_TO_TOOL: Record<string, string> = {
   revoke_project: 'cortex.revoke_project',
   search_projects: 'cortex.search_projects',
   sandbox_capabilities: 'cortex.sandbox_capabilities',
+  sandbox_run_node: 'cortex.sandbox_run_node',
   sandbox_run_python: 'cortex.sandbox_run_python',
   sandbox_exec: 'cortex.sandbox_exec',
   sandbox_write_file: 'cortex.sandbox_write_file',
@@ -158,6 +160,8 @@ function resolveDispatchTarget(mcpId: string, rawTool: string): string | null {
   if (mcpId === 'terminal') {
     if (tool === 'exec' || tool === 'run' || tool === 'run_command' || tool === 'terminal.exec') {
       candidates.push('cortex.sandbox_exec');
+    } else if (tool === 'node' || tool === 'run_node' || tool === 'terminal.node') {
+      candidates.push('cortex.sandbox_run_node');
     } else if (tool === 'python' || tool === 'run_python' || tool === 'terminal.python') {
       candidates.push('cortex.sandbox_run_python');
     }
@@ -2154,6 +2158,40 @@ export async function executeMcpToolCall(
       );
     }
 
+    case 'cortex.sandbox_run_node':
+    case 'sandbox_run_node': {
+      const sessionId =
+        typeof args['session_id'] === 'string' && args['session_id'].trim()
+          ? args['session_id'].trim()
+          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+      const code =
+        typeof args['code'] === 'string'
+          ? args['code']
+          : typeof args['script'] === 'string'
+            ? args['script']
+            : undefined;
+      const timeoutMs =
+        typeof args['timeout_ms'] === 'number'
+          ? args['timeout_ms']
+          : typeof args['timeout'] === 'number'
+            ? args['timeout']
+            : undefined;
+      const result = await runSandboxNode(sessionId, {
+        code,
+        scriptPath: typeof args['script_path'] === 'string' ? args['script_path'] : undefined,
+        args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
+        timeoutMs,
+      });
+      return finish(
+        result.ok,
+        { session_id: sessionId, ...result },
+        result.ok
+          ? `Node.js executed in ${sessionId} (${result.durationMs}ms, ${result.artifacts.length} artifact(s))`
+          : `Node.js execution failed in ${sessionId}: ${result.error || result.stderr.slice(0, 120) || `exit ${result.exitCode}`}`,
+        result.ok ? 'ok' : 'warning',
+      );
+    }
+
     case 'run_sandbox_terminal': {
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
@@ -2179,6 +2217,22 @@ export async function executeMcpToolCall(
             ? args['timeout']
             : undefined;
 
+      if (language === 'node' || language === 'js' || language === 'javascript') {
+        const result = await runSandboxNode(sessionId, {
+          code: rawCode || rawCommand,
+          args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
+          timeoutMs,
+        });
+        return finish(
+          result.ok,
+          { session_id: sessionId, runtime: 'node', ...result },
+          result.ok
+            ? `Node.js executed via run_sandbox_terminal in ${sessionId} (${result.durationMs}ms)`
+            : `Node.js failed via run_sandbox_terminal: ${result.error || `exit ${result.exitCode}`}`,
+          result.ok ? 'ok' : 'warning',
+        );
+      }
+
       if (language === 'python' || (rawCode && !rawCommand)) {
         const result = await runSandboxPython(sessionId, {
           code: rawCode || rawCommand,
@@ -2198,7 +2252,7 @@ export async function executeMcpToolCall(
       if (!rawCommand.trim()) {
         return finish(
           false,
-          { ok: false, session_id: sessionId, error: 'Provide "command" (or "code" with language="python").' },
+          { ok: false, session_id: sessionId, error: 'Provide "command" (or "code" with language="node" or "python").' },
           'Missing command for run_sandbox_terminal',
         );
       }

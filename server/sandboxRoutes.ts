@@ -11,6 +11,7 @@ import {
   readSandboxFile,
   readSandboxFileBuffer,
   runSandboxCommand,
+  runSandboxNode,
   runSandboxPython,
   writeSandboxFile,
 } from './sandboxEngine.ts';
@@ -192,6 +193,21 @@ export async function handleSandboxRoute(req: SandboxRouteRequest): Promise<Sand
     // Execute Python 3 code or script
     if (sub === 'python' && method === 'POST') {
       const result = await runSandboxPython(sessionId, {
+        code: typeof body['code'] === 'string' ? body['code'] : undefined,
+        scriptPath: typeof body['scriptPath'] === 'string' ? body['scriptPath'] : undefined,
+        args: Array.isArray(body['args']) ? (body['args'] as string[]) : undefined,
+        timeoutMs: typeof body['timeoutMs'] === 'number' ? body['timeoutMs'] : undefined,
+      });
+      return {
+        handled: true,
+        status: 200,
+        data: { ...result, files: listSandboxFiles(sessionId) },
+      };
+    }
+
+    // Execute Node.js (JS/MJS) code or script (works natively on Vercel Hobby)
+    if (sub === 'node' && method === 'POST') {
+      const result = await runSandboxNode(sessionId, {
         code: typeof body['code'] === 'string' ? body['code'] : undefined,
         scriptPath: typeof body['scriptPath'] === 'string' ? body['scriptPath'] : undefined,
         args: Array.isArray(body['args']) ? (body['args'] as string[]) : undefined,

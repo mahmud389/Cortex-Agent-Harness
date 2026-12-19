@@ -4,6 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import type { StoredDisposableProject } from './cortexStore.ts';
+import {
+  BUILTIN_INSPECTOR_FORMATS,
+  computeNodeTextStats,
+  inspectMediaBuffer,
+} from './mediaInspector.ts';
 
 const SANDBOX_ROOT = path.join(os.tmpdir(), 'cortex-sandbox');
 const MAX_FILE_BYTES = 15 * 1024 * 1024; // 15 MB per uploaded file
@@ -113,6 +118,11 @@ export interface SandboxCapabilities {
   node: { available: boolean; version: string | null };
   ffmpeg: { available: boolean; version: string | null };
   ffprobe: { available: boolean; version: string | null };
+  mediaInspector: {
+    available: true;
+    mode: 'ffprobe' | 'builtin_node_header_parser';
+    supportedFormats: string[];
+  };
   limits: {
     maxFileBytes: number;
     maxSessionBytes: number;
@@ -223,6 +233,11 @@ export function getSandboxCapabilities(refresh = false): SandboxCapabilities {
     node: { available: nodeInfo.available, version: nodeInfo.version },
     ffmpeg: { available: ffmpegInfo.available, version: ffmpegInfo.version },
     ffprobe: { available: ffprobeInfo.available, version: ffprobeInfo.version },
+    mediaInspector: {
+      available: true,
+      mode: ffprobeInfo.available ? 'ffprobe' : 'builtin_node_header_parser',
+      supportedFormats: BUILTIN_INSPECTOR_FORMATS,
+    },
     limits: {
       maxFileBytes: MAX_FILE_BYTES,
       maxSessionBytes: MAX_SESSION_BYTES,
@@ -233,7 +248,7 @@ export function getSandboxCapabilities(refresh = false): SandboxCapabilities {
     },
     allowedCommands: Array.from(ALLOWED_COMMANDS).sort(),
     isolationNote:
-      'Commands execute inside an isolated per-session /tmp/cortex-sandbox directory with a strict allowlist, zero shell interpolation, stripped environment secrets, timeouts, and output caps.',
+      'Commands execute inside an isolated per-session /tmp/cortex-sandbox directory with a strict allowlist, zero shell interpolation, stripped environment secrets, timeouts, and output caps. On minimal serverless hosts where Python 3 / FFmpeg / FFprobe are absent, inline Node.js (sandbox_run_node) and built-in pure-JS media/JSON/CSV header inspection run natively.',
   };
   cachedCaps = { checkedAt: now, data };
   return { ...data, activeSessions: sessionsMeta.size };
@@ -764,6 +779,71 @@ export async function runSandboxPython(
   );
 }
 
+export async function runSandboxNode(
+  sessionId: string,
+  opts: { code?: string; scriptPath?: string; args?: string[]; timeoutMs?: number },
+): Promise<SandboxExecResult> {
+  const meta = ensureSandboxSession({ sessionId });
+  const dir = getSessionDir(meta.id);
+
+  let runArgs: string[] = [];
+  let display = '';
+
+  if (typeof opts.scriptPath === 'string' && opts.scriptPath.trim()) {
+    const full = resolveInsideSession(dir, opts.scriptPath.trim());
+    if (!fs.existsSync(full)) {
+      return {
+        ok: false,
+        command: `node ${opts.scriptPath}`,
+        stdout: '',
+        stderr: `Script not found: ${opts.scriptPath}`,
+        exitCode: 1,
+        timedOut: false,
+        durationMs: 1,
+        truncated: false,
+        artifacts: [],
+      };
+    }
+    const rel = path.relative(dir, full).replace(/\\/g, '/');
+    const extraArgs = Array.isArray(opts.args)
+      ? opts.args.filter((a): a is string => typeof a === 'string').slice(0, 20)
+      : [];
+    runArgs = [rel, ...extraArgs];
+    display = `node ${rel}${extraArgs.length ? ' ' + extraArgs.join(' ') : ''}`;
+  } else if (typeof opts.code === 'string' && opts.code.trim()) {
+    const extraArgs = Array.isArray(opts.args)
+      ? opts.args.filter((a): a is string => typeof a === 'string').slice(0, 20)
+      : [];
+    const scriptName = '.cortex_run.mjs';
+    const scriptFull = path.join(dir, scriptName);
+    fs.writeFileSync(scriptFull, opts.code, 'utf8');
+    runArgs = [scriptName, ...extraArgs];
+    display = `node (inline script, ${opts.code.split('\n').length} lines)`;
+  } else {
+    return {
+      ok: false,
+      command: 'node',
+      stdout: '',
+      stderr: '',
+      exitCode: 1,
+      timedOut: false,
+      durationMs: 1,
+      truncated: false,
+      artifacts: [],
+      error: 'Provide either "code" or "scriptPath".',
+    };
+  }
+
+  return runSpawned(
+    process.execPath,
+    runArgs,
+    dir,
+    display,
+    opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    meta.id,
+  );
+}
+
 export async function runSandboxCommand(
   sessionId: string,
   rawCommand: string,
@@ -867,11 +947,14 @@ export async function analyzeSandboxMedia(
   opts?: { extractFrame?: boolean; frameAtSeconds?: number },
 ): Promise<{
   ok: boolean;
+  inspector: 'ffprobe' | 'builtin_node_header_parser' | 'node_text_stats' | 'basic_hash';
   file: SandboxFileInfo;
   metadata?: Record<string, unknown>;
   sha256: string;
   extractedFrame?: { path: string; size: number; dataUrl?: string };
+  frameExtraction?: { available: boolean; reason?: string };
   pythonStats?: Record<string, unknown>;
+  textStats?: Record<string, unknown>;
   error?: string;
 }> {
   const caps = getSandboxCapabilities();
@@ -890,10 +973,13 @@ export async function analyzeSandboxMedia(
     kind,
     modifiedAt: st.mtime.toISOString(),
   };
-  const sha256 = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+  const fileBuffer = fs.readFileSync(full);
+  const sha256 = crypto.createHash('sha256').update(fileBuffer).digest('hex');
 
   let metadata: Record<string, unknown> | undefined;
+  let inspector: 'ffprobe' | 'builtin_node_header_parser' | 'node_text_stats' | 'basic_hash' = 'basic_hash';
   let extractedFrame: { path: string; size: number; dataUrl?: string } | undefined;
+  let frameExtraction: { available: boolean; reason?: string } | undefined;
 
   if ((kind === 'video' || kind === 'audio' || kind === 'image') && caps.ffprobe.available) {
     const probe = await runSpawned(
@@ -907,69 +993,99 @@ export async function analyzeSandboxMedia(
     if (probe.ok && probe.stdout.trim()) {
       try {
         metadata = JSON.parse(probe.stdout) as Record<string, unknown>;
+        inspector = 'ffprobe';
       } catch {
         metadata = { raw: probe.stdout.slice(0, 2000) };
+        inspector = 'ffprobe';
       }
     }
   }
 
-  if (kind === 'video' && opts?.extractFrame && caps.ffmpeg.available) {
-    const ts = Math.max(0, Number(opts.frameAtSeconds ?? 0));
-    const frameName = `${path.basename(relClean, path.extname(relClean))}_frame_${Math.round(ts)}s.png`;
-    const frameFull = path.join(dir, frameName);
-    const ff = await runSpawned(
-      'ffmpeg',
-      ['-y', '-ss', String(ts), '-i', relClean, '-frames:v', '1', '-vf', 'scale=640:-1', frameName],
-      dir,
-      `ffmpeg extract frame ${relClean}`,
-      10_000,
-      sessionId,
-    );
-    if (ff.ok && fs.existsSync(frameFull)) {
-      const fBuf = fs.readFileSync(frameFull);
-      extractedFrame = {
-        path: frameName,
-        size: fBuf.length,
-        ...(fBuf.length <= 400_000 ? { dataUrl: `data:image/png;base64,${fBuf.toString('base64')}` } : {}),
+  // Zero-dependency pure-TypeScript binary header fallback when ffprobe is unavailable (e.g. Vercel Hobby)
+  if (!metadata && (kind === 'video' || kind === 'audio' || kind === 'image' || kind === 'binary')) {
+    const parsed = inspectMediaBuffer(fileBuffer, relClean);
+    if (parsed) {
+      metadata = parsed as unknown as Record<string, unknown>;
+      inspector = 'builtin_node_header_parser';
+    }
+  }
+
+  if (kind === 'video' && opts?.extractFrame) {
+    if (caps.ffmpeg.available) {
+      const ts = Math.max(0, Number(opts.frameAtSeconds ?? 0));
+      const frameName = `${path.basename(relClean, path.extname(relClean))}_frame_${Math.round(ts)}s.png`;
+      const frameFull = path.join(dir, frameName);
+      const ff = await runSpawned(
+        'ffmpeg',
+        ['-y', '-ss', String(ts), '-i', relClean, '-frames:v', '1', '-vf', 'scale=640:-1', frameName],
+        dir,
+        `ffmpeg extract frame ${relClean}`,
+        10_000,
+        sessionId,
+      );
+      if (ff.ok && fs.existsSync(frameFull)) {
+        const fBuf = fs.readFileSync(frameFull);
+        extractedFrame = {
+          path: frameName,
+          size: fBuf.length,
+          ...(fBuf.length <= 400_000 ? { dataUrl: `data:image/png;base64,${fBuf.toString('base64')}` } : {}),
+        };
+        frameExtraction = { available: true };
+      } else {
+        frameExtraction = { available: true, reason: ff.error || ff.stderr.slice(0, 200) || 'Frame extraction failed.' };
+      }
+    } else {
+      frameExtraction = {
+        available: false,
+        reason: 'ffmpeg is not installed on this serverless host. Header inspection ran via built-in Node parser instead.',
       };
     }
   }
 
   let pythonStats: Record<string, unknown> | undefined;
-  if (kind === 'text' && caps.python.available) {
-    const pyCode = [
-      'import json, sys',
-      `p = ${JSON.stringify(relClean)}`,
-      'data = open(p, "r", encoding="utf-8", errors="replace").read()',
-      'lines = data.splitlines()',
-      'out = {"lines": len(lines), "chars": len(data), "words": len(data.split())}',
-      'if p.lower().endswith(".json"):',
-      '  try:',
-      '    parsed = json.loads(data)',
-      '    out["json_valid"] = True',
-      '    out["json_type"] = type(parsed).__name__',
-      '    out["json_keys"] = list(parsed.keys())[:30] if isinstance(parsed, dict) else len(parsed)',
-      '  except Exception as e:',
-      '    out["json_valid"] = False; out["json_error"] = str(e)',
-      'print(json.dumps(out))',
-    ].join('\n');
-    const pyRes = await runSandboxPython(sessionId, { code: pyCode, timeoutMs: 5000 });
-    if (pyRes.ok && pyRes.stdout.trim()) {
-      try {
-        pythonStats = JSON.parse(pyRes.stdout.trim()) as Record<string, unknown>;
-      } catch {
-        // Ignore parse error
+  let textStats: Record<string, unknown> | undefined;
+  if (kind === 'text') {
+    if (caps.python.available) {
+      const pyCode = [
+        'import json, sys',
+        `p = ${JSON.stringify(relClean)}`,
+        'data = open(p, "r", encoding="utf-8", errors="replace").read()',
+        'lines = data.splitlines()',
+        'out = {"lines": len(lines), "chars": len(data), "words": len(data.split())}',
+        'if p.lower().endswith(".json"):',
+        '  try:',
+        '    parsed = json.loads(data)',
+        '    out["json_valid"] = True',
+        '    out["json_type"] = type(parsed).__name__',
+        '    out["json_keys"] = list(parsed.keys())[:30] if isinstance(parsed, dict) else len(parsed)',
+        '  except Exception as e:',
+        '    out["json_valid"] = False; out["json_error"] = str(e)',
+        'print(json.dumps(out))',
+      ].join('\n');
+      const pyRes = await runSandboxPython(sessionId, { code: pyCode, timeoutMs: 5000 });
+      if (pyRes.ok && pyRes.stdout.trim()) {
+        try {
+          pythonStats = JSON.parse(pyRes.stdout.trim()) as Record<string, unknown>;
+        } catch {
+          // Ignore parse error
+        }
       }
     }
+    const nodeText = computeNodeTextStats(fileBuffer.toString('utf8'), relClean);
+    textStats = nodeText as unknown as Record<string, unknown>;
+    if (inspector === 'basic_hash') inspector = 'node_text_stats';
   }
 
   return {
     ok: true,
+    inspector,
     file: fileInfo,
     sha256,
     ...(metadata ? { metadata } : {}),
     ...(extractedFrame ? { extractedFrame } : {}),
+    ...(frameExtraction ? { frameExtraction } : {}),
     ...(pythonStats ? { pythonStats } : {}),
+    ...(textStats ? { textStats } : {}),
   };
 }
 

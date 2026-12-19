@@ -155,16 +155,32 @@ export function McpHubView({
         description: 'Created in Cortex MCP Hub',
       }),
     });
-    const data = (await resp.json()) as { ok?: boolean; error?: string; project?: DisposableProject };
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      error?: string;
+      persistence?: 'firestore' | 'in_memory_only';
+      project?: DisposableProject;
+    };
     if (!resp.ok || !data.project) {
       setNewProjMsg(data.error || 'Could not create project.');
       return;
     }
-    if (user) {
-      void saveDisposableProjectDoc(user.uid, data.project);
+    let persistedToFirestore = data.persistence === 'firestore';
+    if (user && !persistedToFirestore) {
+      try {
+        await saveDisposableProjectDoc(user.uid, data.project);
+        persistedToFirestore = true;
+      } catch (err) {
+        console.error('Fallback Firestore save failed:', err);
+      }
     }
+    const liveUrl = data.project.url || `${window.location.origin}/p/${data.project.id}`;
     setNewProjName('');
-    setNewProjMsg(`Created: ${data.project.url || `${window.location.origin}/p/${data.project.id}`}`);
+    setNewProjMsg(
+      persistedToFirestore
+        ? `Created & saved to Firestore: ${liveUrl}`
+        : `Created (memory cache only): ${liveUrl}`,
+    );
     onRefresh();
   };
 
@@ -173,7 +189,13 @@ export function McpHubView({
     const headers: Record<string, string> = {};
     if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
     await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
-    if (user) void deleteDisposableProjectDoc(id);
+    if (user) {
+      try {
+        await deleteDisposableProjectDoc(id);
+      } catch {
+        // Already deleted or server-side delete completed
+      }
+    }
     onRefresh();
   };
 

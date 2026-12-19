@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -24,6 +24,7 @@ import {
   getUserSecret,
   subscribeUserActivity,
   subscribeUserConnections,
+  subscribeUserDisposableProjects,
   subscribeUserTokens,
   syncConnectionRecord,
 } from './lib/firestoreSync';
@@ -85,6 +86,16 @@ export default function App() {
   const [mcps, setMcps] = useState<McpServerItem[]>([]);
   const [customMcps, setCustomMcps] = useState<CustomMcpServer[]>([]);
   const [disposableProjects, setDisposableProjects] = useState<DisposableProject[]>([]);
+  const firestoreProjectsRef = useRef<DisposableProject[]>([]);
+  const apiProjectsRef = useRef<DisposableProject[]>([]);
+  const mergeDisposableProjects = useCallback(() => {
+    const byId = new Map<string, DisposableProject>();
+    for (const p of apiProjectsRef.current) byId.set(p.id, p);
+    for (const p of firestoreProjectsRef.current) byId.set(p.id, p);
+    setDisposableProjects(
+      Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    );
+  }, []);
   const [tools, setTools] = useState<McpToolItem[]>([]);
   const [github, setGithub] = useState<GithubConnectionStatus | null>(null);
   const [vercel, setVercel] = useState<VercelConnectionStatus | null>(null);
@@ -210,12 +221,18 @@ export default function App() {
       }
     });
 
+    const unsubProjects = subscribeUserDisposableProjects(user.uid, (syncedProjects) => {
+      firestoreProjectsRef.current = syncedProjects;
+      mergeDisposableProjects();
+    });
+
     return () => {
       unsubConns();
       unsubTokens();
       unsubActivity();
+      unsubProjects();
     };
-  }, [user]);
+  }, [user, mergeDisposableProjects]);
 
   const refreshServerState = useCallback(async () => {
     try {
@@ -236,7 +253,10 @@ export default function App() {
 
       if (mcpRes.data?.mcps) setMcps(mcpRes.data.mcps);
       if (Array.isArray(customRes?.custom_mcps)) setCustomMcps(customRes.custom_mcps);
-      if (Array.isArray(projRes?.projects)) setDisposableProjects(projRes.projects);
+      if (Array.isArray(projRes?.projects)) {
+        apiProjectsRef.current = projRes.projects as DisposableProject[];
+        mergeDisposableProjects();
+      }
       if (toolsRes.result?.tools) setTools(toolsRes.result.tools);
       if (connRes?.github) {
         setGithub((prev) => {
@@ -290,7 +310,7 @@ export default function App() {
     } catch (err) {
       console.error('Failed to sync Cortex control plane:', err);
     }
-  }, [getFreshIdToken, syncConnectionToFirestore, user]);
+  }, [getFreshIdToken, mergeDisposableProjects, syncConnectionToFirestore, user]);
 
   useEffect(() => {
     refreshServerState();

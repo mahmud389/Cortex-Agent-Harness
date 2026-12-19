@@ -196,3 +196,36 @@ export function deleteDisposableProject(id: string, ownerUid?: string | null): b
   if (ownerUid && existing.ownerUid && existing.ownerUid !== ownerUid) return false;
   return projectsMap.delete(id);
 }
+
+export function upsertDisposableProject(project: StoredDisposableProject): StoredDisposableProject {
+  pruneExpiredProjects();
+  projectsMap.set(project.id, project);
+  return project;
+}
+
+export function updateDisposableProjectFile(
+  id: string,
+  filePath: string,
+  content: string,
+  ownerUid?: string | null,
+): StoredDisposableProject | null {
+  const existing = projectsMap.get(id);
+  if (!existing) return null;
+  if (existing.expiresAtMs <= Date.now()) {
+    projectsMap.delete(id);
+    return null;
+  }
+  if (ownerUid && existing.ownerUid && existing.ownerUid !== ownerUid) return null;
+  const cleanPath = filePath.trim().slice(0, 200);
+  const idx = existing.files.findIndex((f) => f.path === cleanPath);
+  if (idx === -1) {
+    existing.files.push({ path: cleanPath, content });
+  } else {
+    existing.files[idx] = { path: cleanPath, content };
+  }
+  if (/(^|\/)index\.html$/i.test(cleanPath)) {
+    existing.html = content;
+  }
+  projectsMap.set(id, existing);
+  return existing;
+}

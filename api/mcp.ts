@@ -101,6 +101,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       return;
     }
 
+    const rawFirebaseToken =
+      firebaseUser && authHeader?.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : null;
+
     const context = {
       source: pkceClaims
         ? 'pkce-oauth-client'
@@ -118,6 +123,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       bearerTokenLabel: bearerMeta?.label ?? null,
       pkceClaims,
       cookieSessionId: getCookie(req.headers.cookie, SESSION_COOKIE_NAME),
+      baseUrl,
+      firebaseIdToken: rawFirebaseToken,
     };
 
     if (req.method === 'GET') {

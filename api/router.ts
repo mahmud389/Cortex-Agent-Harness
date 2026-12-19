@@ -50,8 +50,15 @@ import {
   listDisposableProjects,
   removeCustomMcp,
   sanitizeCustomMcp,
+  upsertDisposableProject,
   type CustomMcpAuthMode,
 } from '../server/cortexStore.ts';
+import {
+  firestoreCreateUserProject,
+  firestoreDeleteUserProject,
+  firestoreGetDisposableProject,
+  firestoreListUserProjects,
+} from '../server/firestoreRest.ts';
 import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from '../server/browserWorker.ts';
 import { handleCortex4Route } from '../server/cortex4Routes.ts';
 
@@ -851,25 +858,52 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       return;
     }
 
-    // 12. Timed disposable projects (5 min to 30 days max)
+    // 12. Timed disposable projects (5 min to 30 days max) — synced with Firestore REST
     if (pathname === '/api/projects' && method === 'GET') {
       const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
-      const projects = listDisposableProjects(firebaseUser?.uid ?? null).map((p) => ({
-        id: p.id,
-        name: p.name,
-        description: p.description,
-        html: p.html,
-        files: p.files,
-        ttlMinutes: p.ttlMinutes,
-        createdAt: p.createdAt,
-        expiresAt: p.expiresAt,
-        url: `${baseUrl}/p/${p.id}`,
-      }));
-      sendJson(res, 200, { projects });
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
+      const byId = new Map<string, ReturnType<typeof listDisposableProjects>[number]>();
+      let firestoreSynced = false;
+
+      if (firebaseUser?.uid && rawFbToken) {
+        const fsList = await firestoreListUserProjects(firebaseUser.uid, rawFbToken);
+        if (fsList.ok) {
+          firestoreSynced = true;
+          for (const p of fsList.projects) {
+            upsertDisposableProject(p);
+            byId.set(p.id, p);
+          }
+        }
+      }
+      for (const p of listDisposableProjects(firebaseUser?.uid ?? null)) {
+        if (!byId.has(p.id)) byId.set(p.id, p);
+      }
+
+      const projects = Array.from(byId.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          html: p.html,
+          files: p.files,
+          ttlMinutes: p.ttlMinutes,
+          createdAt: p.createdAt,
+          expiresAt: p.expiresAt,
+          url: `${baseUrl}/p/${p.id}`,
+        }));
+      sendJson(res, 200, { projects, firestore_synced: firestoreSynced });
       return;
     }
     if (pathname === '/api/projects' && method === 'POST') {
       const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
       const body = await readJsonBody(req);
       const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
       if (!name) {
@@ -884,8 +918,22 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         html: typeof body['html'] === 'string' ? body['html'] : '',
         files: Array.isArray(body['files']) ? (body['files'] as Array<{ path: string; content: string }>) : [],
       });
+
+      let persistence: 'firestore' | 'in_memory_only' = 'in_memory_only';
+      let persistenceError: string | undefined;
+      if (firebaseUser?.uid && rawFbToken) {
+        const fsRes = await firestoreCreateUserProject(created, firebaseUser.uid, rawFbToken);
+        if (fsRes.ok) {
+          persistence = 'firestore';
+        } else {
+          persistenceError = fsRes.error;
+        }
+      }
+
       sendJson(res, 201, {
         ok: true,
+        persistence,
+        ...(persistenceError ? { persistence_error: persistenceError } : {}),
         project: {
           id: created.id,
           name: created.name,
@@ -902,7 +950,22 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     }
     if (pathname.startsWith('/api/projects/') && method === 'GET') {
       const id = pathname.slice('/api/projects/'.length).trim();
-      const lookup = getDisposableProject(id);
+      let lookup = getDisposableProject(id);
+      let source: 'memory' | 'firestore' = 'memory';
+
+      if (!lookup.found && !lookup.expired && id) {
+        const fsLookup = await firestoreGetDisposableProject(id);
+        if (fsLookup.expired) {
+          sendJson(res, 410, { error: 'This disposable project has expired and been removed.', expired: true });
+          return;
+        }
+        if (fsLookup.found && fsLookup.project) {
+          upsertDisposableProject(fsLookup.project);
+          lookup = { found: true, expired: false, project: fsLookup.project };
+          source = 'firestore';
+        }
+      }
+
       if (lookup.expired) {
         sendJson(res, 410, { error: 'This disposable project has expired and been removed.', expired: true });
         return;
@@ -912,6 +975,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         return;
       }
       sendJson(res, 200, {
+        source,
         project: {
           id: lookup.project.id,
           name: lookup.project.name,
@@ -928,9 +992,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     }
     if (pathname.startsWith('/api/projects/') && method === 'DELETE') {
       const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
       const id = pathname.slice('/api/projects/'.length).trim();
-      const deleted = id ? deleteDisposableProject(id, firebaseUser?.uid ?? null) : false;
-      sendJson(res, deleted ? 200 : 404, { ok: deleted, id });
+      const deletedMem = id ? deleteDisposableProject(id, firebaseUser?.uid ?? null) : false;
+      let deletedFs = false;
+      if (id && rawFbToken) {
+        const fsDel = await firestoreDeleteUserProject(id, rawFbToken);
+        deletedFs = fsDel.ok;
+      }
+      const deleted = deletedMem || deletedFs;
+      sendJson(res, deleted ? 200 : 404, { ok: deleted, id, deleted_memory: deletedMem, deleted_firestore: deletedFs });
       return;
     }
 

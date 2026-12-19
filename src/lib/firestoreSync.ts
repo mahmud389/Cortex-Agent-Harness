@@ -8,10 +8,11 @@ import {
   orderBy,
   query,
   setDoc,
+  where,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import type { ActivityEvent, BearerTokenMeta } from '../types/cortex';
+import type { ActivityEvent, BearerTokenMeta, DisposableProject } from '../types/cortex';
 
 export interface SyncedConnectionDoc {
   ownerId: string;
@@ -332,5 +333,44 @@ export async function deleteDisposableProjectDoc(projectId: string): Promise<voi
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
+}
+
+export function subscribeUserDisposableProjects(
+  userId: string,
+  onUpdate: (projects: DisposableProject[]) => void,
+): Unsubscribe {
+  const path = 'disposableProjects';
+  const q = query(
+    collection(db, 'disposableProjects'),
+    where('ownerId', '==', userId),
+    limit(50),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const now = Date.now();
+      const list: DisposableProject[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Partial<DisposableProject>;
+        if (!d.id || !d.name || !d.expiresAt) return;
+        const expMs = Date.parse(d.expiresAt);
+        if (!Number.isFinite(expMs) || expMs <= now) return;
+        list.push({
+          id: d.id,
+          name: d.name,
+          description: d.description || '',
+          html: d.html || '',
+          files: Array.isArray(d.files) ? d.files : [],
+          ttlMinutes: typeof d.ttlMinutes === 'number' ? d.ttlMinutes : 60,
+          createdAt: d.createdAt || new Date().toISOString(),
+          expiresAt: d.expiresAt,
+          url: `${window.location.origin}/p/${d.id}`,
+        });
+      });
+      list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onUpdate(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path),
+  );
 }
 

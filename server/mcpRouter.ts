@@ -21,12 +21,23 @@ import {
   addCustomMcp,
   createDisposableProject,
   deleteDisposableProject,
+  getDisposableProject,
   isValidHttpUrl,
   listCustomMcps,
   listDisposableProjects,
   removeCustomMcp,
   sanitizeCustomMcp,
+  updateDisposableProjectFile,
+  upsertDisposableProject,
 } from './cortexStore.ts';
+import {
+  firestoreCreateUserProject,
+  firestoreDeleteUserProject,
+  firestoreGetDisposableProject,
+  firestoreGetUserCollectionSummary,
+  firestoreListUserProjects,
+  getFirestoreTargetInfo,
+} from './firestoreRest.ts';
 import { handlePlatformTool } from './platformHandlers.ts';
 import {
   buildGithubHeaders,
@@ -53,6 +64,12 @@ export interface McpCallContext {
   bearerTokenLabel?: string | null;
   pkceClaims?: PkceAccessTokenClaims | null;
   cookieSessionId?: string | null;
+  baseUrl?: string;
+  firebaseIdToken?: string | null;
+}
+
+function resolveBaseUrl(ctx: McpCallContext): string {
+  return (ctx.baseUrl || getAppUrl()).replace(/\/+$/, '');
 }
 
 export function getAllMcpTools() {
@@ -1483,13 +1500,20 @@ export async function executeMcpToolCall(
       );
     }
 
-    case 'cortex.create_project': {
-      const projName = typeof args['name'] === 'string' ? args['name'].trim() : '';
+    case 'cortex.create_project':
+    case 'create_project':
+    case 'create_app': {
+      const projName =
+        typeof args['name'] === 'string' && args['name'].trim()
+          ? args['name'].trim()
+          : typeof args['title'] === 'string' && args['title'].trim()
+            ? args['title'].trim()
+            : '';
       if (!projName) {
         return finish(
           false,
           { error: 'Project "name" is required.' },
-          'Invalid cortex.create_project payload',
+          `Invalid ${name} payload — missing name`,
         );
       }
       const description =
@@ -1498,20 +1522,43 @@ export async function executeMcpToolCall(
       const files = Array.isArray(args['files'])
         ? (args['files'] as Array<{ path: string; content: string }>)
         : [];
+      const ttlRaw =
+        args['ttl_minutes'] ?? args['ttlMinutes'] ?? args['ttl'] ?? undefined;
       const created = createDisposableProject({
         ownerUid: ctx.firebaseUser?.uid ?? null,
         name: projName,
         description,
-        ttlMinutes: args['ttl_minutes'],
+        ttlMinutes: ttlRaw,
         html,
         files,
       });
-      const base = getAppUrl().replace(/\/+$/, '');
+
+      let persistence: 'firestore' | 'in_memory_only' = 'in_memory_only';
+      let persistenceNote =
+        'Stored in server memory only because this MCP call has no Firebase ID token (stateless ctx_pkce_* or Bearer tokens cannot write under owner-scoped firestore.rules). Call with a Firebase ID token or create from the signed-in Cortex web app for durable Firestore persistence.';
+
+      if (ctx.firebaseUser?.uid && ctx.firebaseIdToken) {
+        const fsRes = await firestoreCreateUserProject(
+          created,
+          ctx.firebaseUser.uid,
+          ctx.firebaseIdToken,
+        );
+        if (fsRes.ok) {
+          persistence = 'firestore';
+          persistenceNote = 'Persisted to Firebase Firestore under your verified account UID.';
+        } else {
+          persistenceNote = `Stored in memory only (Firestore write failed: ${fsRes.error || 'unknown error'}).`;
+        }
+      }
+
+      const base = resolveBaseUrl(ctx);
       const projectUrl = `${base}/p/${created.id}`;
       return finish(
         true,
         {
           ok: true,
+          live: true,
+          created: true,
           is_disposable: true,
           id: created.id,
           name: created.name,
@@ -1522,38 +1569,360 @@ export async function executeMcpToolCall(
           created_at: created.createdAt,
           expires_at: created.expiresAt,
           files_count: created.files.length,
+          persistence,
+          persistence_note: persistenceNote,
         },
-        `Created disposable project "${created.name}" (TTL ${created.ttlMinutes}m) → ${projectUrl}`,
+        `Created project "${created.name}" (${persistence}) → ${projectUrl}`,
+        persistence === 'firestore' ? 'ok' : 'warning',
       );
     }
 
-    case 'cortex.list_projects': {
-      const base = getAppUrl().replace(/\/+$/, '');
-      const list = listDisposableProjects(ctx.firebaseUser?.uid ?? null).map((p) => ({
-        id: p.id,
-        name: p.name,
-        description: p.description,
-        url: `${base}/p/${p.id}`,
-        ttl_minutes: p.ttlMinutes,
-        created_at: p.createdAt,
-        expires_at: p.expiresAt,
-        files_count: p.files.length,
-      }));
+    case 'cortex.list_projects':
+    case 'list_projects':
+    case 'list_account_apps': {
+      const base = resolveBaseUrl(ctx);
+      const byId = new Map<string, ReturnType<typeof listDisposableProjects>[number]>();
+      let firestoreSynced = false;
+      let persistenceNote = 'Showing in-memory projects on this server instance.';
+
+      if (ctx.firebaseUser?.uid && ctx.firebaseIdToken) {
+        const fsList = await firestoreListUserProjects(
+          ctx.firebaseUser.uid,
+          ctx.firebaseIdToken,
+        );
+        if (fsList.ok) {
+          firestoreSynced = true;
+          persistenceNote = 'Merged Firebase Firestore projects with in-memory server cache.';
+          for (const p of fsList.projects) {
+            upsertDisposableProject(p);
+            byId.set(p.id, p);
+          }
+        } else {
+          persistenceNote = `Firestore query unavailable (${fsList.error || 'unknown error'}); showing in-memory cache.`;
+        }
+      } else {
+        persistenceNote =
+          'No Firebase ID token attached; showing in-memory server cache only. Pass a Firebase ID token to list durable Firestore projects.';
+      }
+
+      for (const p of listDisposableProjects(ctx.firebaseUser?.uid ?? null)) {
+        if (!byId.has(p.id)) byId.set(p.id, p);
+      }
+
+      const list = Array.from(byId.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          url: `${base}/p/${p.id}`,
+          api_url: `${base}/api/projects/${p.id}`,
+          ttl_minutes: p.ttlMinutes,
+          created_at: p.createdAt,
+          expires_at: p.expiresAt,
+          files_count: p.files.length,
+        }));
       return finish(
         true,
-        { count: list.length, projects: list },
-        `Listed ${list.length} active disposable project(s)`,
+        {
+          ok: true,
+          live: true,
+          firestore_synced: firestoreSynced,
+          persistence_note: persistenceNote,
+          count: list.length,
+          projects: list,
+        },
+        `Listed ${list.length} active project(s)${firestoreSynced ? ' (Firestore + cache)' : ' (memory cache)'}`,
       );
     }
 
-    case 'cortex.delete_project': {
-      const id = typeof args['id'] === 'string' ? args['id'].trim() : '';
-      const deleted = id ? deleteDisposableProject(id, ctx.firebaseUser?.uid ?? null) : false;
+    case 'get_project':
+    case 'read_account_app':
+    case 'export_project': {
+      const id =
+        typeof args['project_id'] === 'string' && args['project_id'].trim()
+          ? args['project_id'].trim()
+          : typeof args['id'] === 'string' && args['id'].trim()
+            ? args['id'].trim()
+            : typeof args['app_id'] === 'string' && args['app_id'].trim()
+              ? args['app_id'].trim()
+              : '';
+      if (!id) {
+        return finish(
+          false,
+          { ok: false, live: false, error: 'Provide "project_id" or "id".' },
+          `Invalid ${name} payload — missing project id`,
+        );
+      }
+
+      let found = getDisposableProject(id);
+      let source: 'memory' | 'firestore' = 'memory';
+
+      if (!found.found && !found.expired) {
+        const fsLookup = await firestoreGetDisposableProject(id);
+        if (fsLookup.expired) {
+          return finish(
+            false,
+            { ok: false, live: true, expired: true, id, error: 'This project has expired.' },
+            `Project "${id}" has expired`,
+            'warning',
+          );
+        }
+        if (fsLookup.found && fsLookup.project) {
+          upsertDisposableProject(fsLookup.project);
+          found = { found: true, expired: false, project: fsLookup.project };
+          source = 'firestore';
+        }
+      }
+
+      if (found.expired) {
+        return finish(
+          false,
+          { ok: false, live: true, expired: true, id, error: 'This project has expired.' },
+          `Project "${id}" has expired`,
+          'warning',
+        );
+      }
+      if (!found.found || !found.project) {
+        return finish(
+          false,
+          { ok: false, live: true, found: false, id, error: `Project "${id}" not found.` },
+          `Project "${id}" not found`,
+          'warning',
+        );
+      }
+
+      const proj = found.project;
+      const base = resolveBaseUrl(ctx);
+      return finish(
+        true,
+        {
+          ok: true,
+          live: true,
+          source,
+          id: proj.id,
+          name: proj.name,
+          description: proj.description,
+          url: `${base}/p/${proj.id}`,
+          api_url: `${base}/api/projects/${proj.id}`,
+          ttl_minutes: proj.ttlMinutes,
+          created_at: proj.createdAt,
+          expires_at: proj.expiresAt,
+          files_count: proj.files.length,
+          ...(name === 'export_project' || args['include_files'] !== false
+            ? { files: proj.files, html: proj.html }
+            : { file_paths: proj.files.map((f) => f.path) }),
+        },
+        `Loaded project "${proj.name}" from ${source} (${proj.files.length} files)`,
+      );
+    }
+
+    case 'write_project_file':
+    case 'patch_account_app_file': {
+      const id =
+        typeof args['project_id'] === 'string' && args['project_id'].trim()
+          ? args['project_id'].trim()
+          : typeof args['id'] === 'string' && args['id'].trim()
+            ? args['id'].trim()
+            : typeof args['app_id'] === 'string' && args['app_id'].trim()
+              ? args['app_id'].trim()
+              : '';
+      const filePath =
+        typeof args['path'] === 'string' && args['path'].trim()
+          ? args['path'].trim()
+          : typeof args['file_path'] === 'string' && args['file_path'].trim()
+            ? args['file_path'].trim()
+            : '';
+      const content = typeof args['content'] === 'string' ? args['content'] : null;
+
+      if (!id || !filePath || content === null) {
+        return finish(
+          false,
+          { ok: false, live: false, error: 'Required fields: "project_id" (or "id"), "path", and "content".' },
+          `Invalid ${name} payload`,
+        );
+      }
+
+      // Warm cache from Firestore if this instance doesn't hold the project yet
+      let existing = getDisposableProject(id);
+      if (!existing.found && !existing.expired) {
+        const fsLookup = await firestoreGetDisposableProject(id);
+        if (fsLookup.found && fsLookup.project) {
+          upsertDisposableProject(fsLookup.project);
+          existing = { found: true, expired: false, project: fsLookup.project };
+        }
+      }
+
+      if (!existing.found || !existing.project) {
+        return finish(
+          false,
+          { ok: false, live: true, id, error: `Project "${id}" not found or expired.` },
+          `Project "${id}" not found for ${name}`,
+          'warning',
+        );
+      }
+
+      const updated = updateDisposableProjectFile(
+        id,
+        filePath,
+        content,
+        ctx.firebaseUser?.uid ?? null,
+      );
+      if (!updated) {
+        return finish(
+          false,
+          { ok: false, live: true, id, error: 'Could not update project file (unauthorized or expired).' },
+          `Blocked ${name} on "${id}"`,
+          'warning',
+        );
+      }
+
+      const base = resolveBaseUrl(ctx);
+      return finish(
+        true,
+        {
+          ok: true,
+          live: true,
+          id: updated.id,
+          name: updated.name,
+          path: filePath,
+          url: `${base}/p/${updated.id}`,
+          api_url: `${base}/api/projects/${updated.id}`,
+          files_count: updated.files.length,
+          persistence: 'in_memory_only',
+          firestore_immutable: true,
+          persistence_note:
+            'Updated in server memory cache. firestore.rules enforces `allow update: if false` on disposableProjects, so create a new project version via create_project to persist modified files in Firestore.',
+        },
+        `Updated "${filePath}" on project "${updated.name}" (memory cache; Firestore docs are immutable)`,
+        'warning',
+      );
+    }
+
+    case 'cortex.delete_project':
+    case 'delete_project': {
+      const id =
+        typeof args['project_id'] === 'string' && args['project_id'].trim()
+          ? args['project_id'].trim()
+          : typeof args['id'] === 'string' && args['id'].trim()
+            ? args['id'].trim()
+            : '';
+      if (!id) {
+        return finish(false, { ok: false, error: 'Project "id" is required.' }, 'Missing project id');
+      }
+      const deletedMem = deleteDisposableProject(id, ctx.firebaseUser?.uid ?? null);
+      let deletedFirestore = false;
+      let firestoreError: string | undefined;
+
+      if (ctx.firebaseIdToken) {
+        const fsDel = await firestoreDeleteUserProject(id, ctx.firebaseIdToken);
+        deletedFirestore = fsDel.ok;
+        firestoreError = fsDel.error;
+      }
+
+      const deleted = deletedMem || deletedFirestore;
       return finish(
         deleted,
-        { ok: deleted, id },
-        deleted ? `Deleted project "${id}"` : `Project "${id}" not found or expired`,
+        {
+          ok: deleted,
+          live: true,
+          id,
+          deleted_memory: deletedMem,
+          deleted_firestore: deletedFirestore,
+          ...(firestoreError ? { firestore_error: firestoreError } : {}),
+        },
+        deleted
+          ? `Deleted project "${id}" (memory=${deletedMem}, firestore=${deletedFirestore})`
+          : `Project "${id}" not found or unauthorized`,
         deleted ? 'ok' : 'warning',
+      );
+    }
+
+    case 'inspect_database_schema': {
+      const target = getFirestoreTargetInfo();
+      const collectionCounts: Record<string, number | string> = {};
+      if (ctx.firebaseUser?.uid && ctx.firebaseIdToken) {
+        const collections = ['connections', 'memories', 'mcpTokens', 'activity', 'customMcps'] as const;
+        await Promise.all(
+          collections.map(async (c) => {
+            const res = await firestoreGetUserCollectionSummary(
+              ctx.firebaseUser!.uid,
+              ctx.firebaseIdToken!,
+              c,
+            );
+            collectionCounts[c] = res.ok ? res.count : `error: ${res.error || 'unavailable'}`;
+          }),
+        );
+      }
+      return finish(
+        true,
+        {
+          ok: true,
+          live: true,
+          database: 'Cloud Firestore (REST)',
+          project_id: target.projectId || getFirebaseProjectId(),
+          database_id: target.databaseId,
+          rest_configured: target.restConfigured,
+          firebase_id_token_present: Boolean(ctx.firebaseIdToken),
+          collections: [
+            'users/{uid}/connections',
+            'users/{uid}/memories',
+            'users/{uid}/mcpTokens',
+            'users/{uid}/activity',
+            'users/{uid}/customMcps',
+            'users/{uid}/secrets (owner-only get, no list)',
+            'disposableProjects/{projectId} (public get by id, owner-only list/create/delete, immutable update)',
+          ],
+          ...(Object.keys(collectionCounts).length > 0 ? { user_collection_counts: collectionCounts } : {}),
+          note: ctx.firebaseIdToken
+            ? 'Live collection counts queried using your verified Firebase ID token.'
+            : 'No Firebase ID token attached; returning schema metadata only.',
+        },
+        `Inspected Firestore schema (${target.projectId || 'unconfigured'})`,
+      );
+    }
+
+    case 'cortex.query_firebase_collections': {
+      const allowed = ['connections', 'memories', 'mcpTokens', 'activity', 'customMcps'] as const;
+      const requested = typeof args['collection'] === 'string' ? args['collection'].trim() : '';
+      if (!allowed.includes(requested as (typeof allowed)[number])) {
+        return finish(
+          false,
+          { ok: false, error: `Choose one of: ${allowed.join(', ')}` },
+          'Invalid collection name for cortex.query_firebase_collections',
+        );
+      }
+      if (!ctx.firebaseUser?.uid || !ctx.firebaseIdToken) {
+        return finish(
+          false,
+          {
+            ok: false,
+            live: false,
+            error: 'A verified Firebase ID token is required to read owner-isolated Firestore collections.',
+          },
+          'Blocked cortex.query_firebase_collections — missing Firebase ID token',
+          'warning',
+        );
+      }
+      const result = await firestoreGetUserCollectionSummary(
+        ctx.firebaseUser.uid,
+        ctx.firebaseIdToken,
+        requested as (typeof allowed)[number],
+      );
+      return finish(
+        result.ok,
+        {
+          ok: result.ok,
+          live: true,
+          collection: requested,
+          count: result.count,
+          items: result.items,
+          ...(result.error ? { error: result.error } : {}),
+        },
+        result.ok
+          ? `Queried Firestore users/{uid}/${requested} (${result.count} docs)`
+          : `Firestore query failed: ${result.error}`,
+        result.ok ? 'ok' : 'warning',
       );
     }
 

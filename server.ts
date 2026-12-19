@@ -33,6 +33,19 @@ import { verifyFirebaseBearerToken } from './server/firebaseAuth.ts';
 import { verifyPersonalBearerToken } from './server/oauthHelpers.ts';
 import { EXTERNAL_MCPS, PRIMARY_MCPS } from './server/registry.ts';
 import { handleCortex4Route } from './server/cortex4Routes.ts';
+import {
+  createDisposableProject,
+  deleteDisposableProject,
+  getDisposableProject,
+  listDisposableProjects,
+  upsertDisposableProject,
+} from './server/cortexStore.ts';
+import {
+  firestoreCreateUserProject,
+  firestoreDeleteUserProject,
+  firestoreGetDisposableProject,
+  firestoreListUserProjects,
+} from './server/firestoreRest.ts';
 
 dotenv.config();
 
@@ -60,6 +73,15 @@ const STATE_COOKIE_BASE = {
 };
 
 // MCP Gateway Endpoint (/api/mcp)
+function getRequestBaseUrl(req: express.Request): string {
+  const host = req.get('host');
+  return host ? `${req.protocol}://${host}` : getAppUrl();
+}
+
+function extractRawBearer(header: string | undefined): string | null {
+  return header?.startsWith('Bearer ') ? header.slice(7).trim() || null : null;
+}
+
 app.get('/api/mcp', async (req, res) => {
   const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
@@ -69,6 +91,8 @@ app.get('/api/mcp', async (req, res) => {
     firebaseUser,
     bearerTokenLabel: bearerMeta?.label ?? null,
     cookieSessionId,
+    baseUrl: getRequestBaseUrl(req),
+    firebaseIdToken: firebaseUser ? extractRawBearer(req.headers.authorization) : null,
   });
   res.json(status.data);
 });
@@ -82,6 +106,8 @@ app.post('/api/mcp', async (req, res) => {
     firebaseUser,
     bearerTokenLabel: bearerMeta?.label ?? null,
     cookieSessionId,
+    baseUrl: getRequestBaseUrl(req),
+    firebaseIdToken: firebaseUser ? extractRawBearer(req.headers.authorization) : null,
   });
   res.json(result);
 });
@@ -387,6 +413,149 @@ app.delete('/api/tokens/:id', (req, res) => {
 // Activity history
 app.get('/api/history', (_req, res) => {
   res.json({ events: getActivityEvents() });
+});
+
+// Timed disposable projects (5 min to 30 days max) — parity with api/router.ts
+app.get('/api/projects', async (req, res) => {
+  const baseUrl = getRequestBaseUrl(req);
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
+  const byId = new Map<string, ReturnType<typeof listDisposableProjects>[number]>();
+  let firestoreSynced = false;
+
+  if (firebaseUser?.uid && rawFbToken) {
+    const fsList = await firestoreListUserProjects(firebaseUser.uid, rawFbToken);
+    if (fsList.ok) {
+      firestoreSynced = true;
+      for (const p of fsList.projects) {
+        upsertDisposableProject(p);
+        byId.set(p.id, p);
+      }
+    }
+  }
+  for (const p of listDisposableProjects(firebaseUser?.uid ?? null)) {
+    if (!byId.has(p.id)) byId.set(p.id, p);
+  }
+
+  const projects = Array.from(byId.values())
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      description: p.description,
+      html: p.html,
+      files: p.files,
+      ttlMinutes: p.ttlMinutes,
+      createdAt: p.createdAt,
+      expiresAt: p.expiresAt,
+      url: `${baseUrl}/p/${p.id}`,
+    }));
+  res.json({ projects, firestore_synced: firestoreSynced });
+});
+
+app.post('/api/projects', async (req, res) => {
+  const baseUrl = getRequestBaseUrl(req);
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
+  const body = (req.body || {}) as Record<string, unknown>;
+  const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+  if (!name) {
+    res.status(400).json({ error: 'Project name is required.' });
+    return;
+  }
+  const created = createDisposableProject({
+    ownerUid: firebaseUser?.uid ?? null,
+    name,
+    description: typeof body['description'] === 'string' ? body['description'] : '',
+    ttlMinutes: body['ttlMinutes'],
+    html: typeof body['html'] === 'string' ? body['html'] : '',
+    files: Array.isArray(body['files']) ? (body['files'] as Array<{ path: string; content: string }>) : [],
+  });
+
+  let persistence: 'firestore' | 'in_memory_only' = 'in_memory_only';
+  let persistenceError: string | undefined;
+  if (firebaseUser?.uid && rawFbToken) {
+    const fsRes = await firestoreCreateUserProject(created, firebaseUser.uid, rawFbToken);
+    if (fsRes.ok) {
+      persistence = 'firestore';
+    } else {
+      persistenceError = fsRes.error;
+    }
+  }
+
+  res.status(201).json({
+    ok: true,
+    persistence,
+    ...(persistenceError ? { persistence_error: persistenceError } : {}),
+    project: {
+      id: created.id,
+      name: created.name,
+      description: created.description,
+      html: created.html,
+      files: created.files,
+      ttlMinutes: created.ttlMinutes,
+      createdAt: created.createdAt,
+      expiresAt: created.expiresAt,
+      url: `${baseUrl}/p/${created.id}`,
+    },
+  });
+});
+
+app.get('/api/projects/:id', async (req, res) => {
+  const baseUrl = getRequestBaseUrl(req);
+  const id = req.params.id.trim();
+  let lookup = getDisposableProject(id);
+  let source: 'memory' | 'firestore' = 'memory';
+
+  if (!lookup.found && !lookup.expired && id) {
+    const fsLookup = await firestoreGetDisposableProject(id);
+    if (fsLookup.expired) {
+      res.status(410).json({ error: 'This disposable project has expired and been removed.', expired: true });
+      return;
+    }
+    if (fsLookup.found && fsLookup.project) {
+      upsertDisposableProject(fsLookup.project);
+      lookup = { found: true, expired: false, project: fsLookup.project };
+      source = 'firestore';
+    }
+  }
+
+  if (lookup.expired) {
+    res.status(410).json({ error: 'This disposable project has expired and been removed.', expired: true });
+    return;
+  }
+  if (!lookup.found || !lookup.project) {
+    res.status(404).json({ error: 'Disposable project not found or expired.', expired: false });
+    return;
+  }
+  res.json({
+    source,
+    project: {
+      id: lookup.project.id,
+      name: lookup.project.name,
+      description: lookup.project.description,
+      html: lookup.project.html,
+      files: lookup.project.files,
+      ttlMinutes: lookup.project.ttlMinutes,
+      createdAt: lookup.project.createdAt,
+      expiresAt: lookup.project.expiresAt,
+      url: `${baseUrl}/p/${lookup.project.id}`,
+    },
+  });
+});
+
+app.delete('/api/projects/:id', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
+  const id = req.params.id.trim();
+  const deletedMem = id ? deleteDisposableProject(id, firebaseUser?.uid ?? null) : false;
+  let deletedFs = false;
+  if (id && rawFbToken) {
+    const fsDel = await firestoreDeleteUserProject(id, rawFbToken);
+    deletedFs = fsDel.ok;
+  }
+  const deleted = deletedMem || deletedFs;
+  res.status(deleted ? 200 : 404).json({ ok: deleted, id, deleted_memory: deletedMem, deleted_firestore: deletedFs });
 });
 
 // Cortex 4.0 Engineering Infrastructure routes (shared handler with api/router.ts)

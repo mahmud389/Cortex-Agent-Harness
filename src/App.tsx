@@ -16,6 +16,7 @@ import { OverviewDashboard } from './components/OverviewDashboard';
 import { ProjectIntelView } from './components/ProjectIntelView';
 import { AgentStudioView } from './components/AgentStudioView';
 import { BrowserLabView } from './components/BrowserLabView';
+import { InstaboxVmView } from './components/InstaboxVmView';
 import { SecurityCenterView } from './components/SecurityCenterView';
 import { ObservabilityView } from './components/ObservabilityView';
 import { useFirebaseAuth } from './context/FirebaseContext';
@@ -479,6 +480,10 @@ export default function App() {
       )}
 
       {activeView === 'browser' && <BrowserLabView />}
+
+      {activeView === 'vm' && (
+        <InstaboxVmView getFreshIdToken={getFreshIdToken} onNavigate={setActiveView} />
+      )}
 
       {activeView === 'security' && <SecurityCenterView />}
 

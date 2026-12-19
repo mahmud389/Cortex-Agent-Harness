@@ -60,6 +60,7 @@ import {
   unsealDisposableProject,
 } from './server/projectSeal.ts';
 import { handleSandboxRoute } from './server/sandboxRoutes.ts';
+import { handleInstaboxRoute } from './server/instaboxRoutes.ts';
 
 dotenv.config();
 
@@ -776,6 +777,28 @@ app.all(/^\/api\/sandbox\/.+/, async (req, res) => {
     res.status(sbx.status).json(sbx.data ?? {});
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected sandbox error' });
+  }
+});
+
+// InstaBox Cloud VM & Computer Use routes (shared handler with api/router.ts)
+app.all(/^\/api\/instabox\/.+/, async (req, res) => {
+  try {
+    const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const parsed = new URL(req.originalUrl || req.url, 'http://localhost');
+    const body =
+      req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const ibx = await handleInstaboxRoute({
+      pathname: parsed.pathname.replace(/\/+$/, ''),
+      method: req.method.toUpperCase(),
+      searchParams: parsed.searchParams,
+      body,
+      firebaseUser,
+    });
+    res.status(ibx.status).json(ibx.data ?? {});
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected InstaBox error' });
   }
 });
 

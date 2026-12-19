@@ -82,6 +82,25 @@ import {
   recordExecutionSpan,
 } from './cortex4Core.ts';
 import { runProjectIntelligenceScan, runSecurityReport } from './cortex4Intel.ts';
+import {
+  captureInstaboxScreenshot,
+  controlInstaboxDesktop,
+  controlInstaboxLifecycle,
+  createInstaboxDesktopStream,
+  execInInstabox,
+  getInstaboxMachine,
+  getInstaboxMetrics,
+  getInstaboxProcesses,
+  listInstaboxMachines,
+  listInstaboxPorts,
+  publishInstaboxPort,
+  readInstaboxPath,
+  resolveInstaboxConfig,
+  runInstaboxBrowserAction,
+  runInstaboxComputerAction,
+  writeInstaboxFile,
+  type InstaboxComputerAction,
+} from './instaboxClient.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -134,6 +153,21 @@ const KNOWN_ALIAS_TO_TOOL: Record<string, string> = {
   create_repo: 'github.create_repo',
   verify_client_id_connection: 'vercel.verify_client_id_connection',
   deploy_project: 'vercel.deploy_project',
+  'instabox.list_machines': 'vm_list_machines',
+  'instabox.get_machine': 'vm_get_status',
+  'instabox.lifecycle': 'vm_lifecycle',
+  'instabox.exec': 'vm_exec',
+  'instabox.list_files': 'vm_list_files',
+  'instabox.read_file': 'vm_read_file',
+  'instabox.write_file': 'vm_write_file',
+  'instabox.desktop': 'vm_desktop_control',
+  'instabox.desktop_stream': 'vm_desktop_stream',
+  'instabox.screenshot': 'vm_screenshot',
+  'instabox.computer_action': 'vm_computer_action',
+  'instabox.browser_action': 'vm_browser_action',
+  'instabox.processes': 'vm_list_processes',
+  'instabox.metrics': 'vm_get_metrics',
+  'instabox.ports': 'vm_manage_ports',
 };
 
 function resolveDispatchTarget(mcpId: string, rawTool: string): string | null {
@@ -182,6 +216,9 @@ function resolveDispatchTarget(mcpId: string, rawTool: string): string | null {
     if (tool === 'list_files' || tool === 'fs.list_files') candidates.push('cortex.sandbox_list_files');
     if (tool === 'read_file' || tool === 'fs.read_file') candidates.push('cortex.sandbox_read_file');
     if (tool === 'write_file' || tool === 'fs.write_file') candidates.push('cortex.sandbox_write_file');
+  }
+  if (mcpId === 'instabox') {
+    if (!tool.startsWith('vm_')) candidates.push(`vm_${tool.replace(/^vm\./, '').replace(/^instabox\./, '')}`);
   }
 
   for (const cand of candidates) {
@@ -330,6 +367,10 @@ function getEnrichedExternalMcps(onlyPrimary = false, ctx: McpCallContext = { so
       connectionStatus = hasGoogleWorkspace ? 'connected' : 'requires_auth';
     } else if (m.id === 'firebase') {
       connectionStatus = ownerUid ? 'connected' : 'requires_auth';
+    } else if (m.id === 'instabox') {
+      const ibxCfg = resolveInstaboxConfig(ownerUid);
+      userSecretConfigured = ibxCfg.configured;
+      connectionStatus = ibxCfg.configured ? 'connected' : 'requires_auth';
     } else if (m.authMode === 'bearer_token') {
       userSecretConfigured = Boolean(getCatalogProviderSecret(ownerUid, m.id));
       const envConfigured = Boolean(m.envVarKey && process.env[m.envVarKey]?.trim());
@@ -480,6 +521,7 @@ export async function executeMcpToolCall(
             vercel_client_id_verified: vc.verified,
             vercel_token_configured: vc.token_configured,
             google_workspace_connected: Boolean(ctx.googleAccessToken),
+            instabox_configured: resolveInstaboxConfig(ctx.firebaseUser?.uid ?? null).configured,
           },
           env_configured_count: envReadiness.filter((e) => e.configured).length,
           env_total_count: envReadiness.length,
@@ -3153,6 +3195,234 @@ export async function executeMcpToolCall(
       );
     }
 
+    // ---- InstaBox Cloud VM & Computer Use Tools ----
+    case 'vm_list_machines': {
+      const res = await listInstaboxMachines(ctx.firebaseUser?.uid ?? null);
+      return finish(
+        res.ok,
+        res as unknown as Record<string, unknown>,
+        res.ok ? `Listed ${res.machines.length} InstaBox VM(s)` : `InstaBox list failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_get_status': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const res = await getInstaboxMachine(machineId, ctx.firebaseUser?.uid ?? null);
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, machine: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+        res.ok ? `Fetched InstaBox VM status` : `InstaBox status failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_lifecycle': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const rawAction = typeof args['action'] === 'string' ? args['action'].trim().toLowerCase() : '';
+      if (!['wake', 'start', 'stop', 'suspend', 'resume'].includes(rawAction)) {
+        return finish(false, { ok: false, error: 'action must be wake, start, stop, suspend, or resume.' }, 'Invalid vm_lifecycle action');
+      }
+      const res = await controlInstaboxLifecycle(
+        machineId,
+        rawAction as 'wake' | 'start' | 'stop' | 'suspend' | 'resume',
+        ctx.firebaseUser?.uid ?? null,
+      );
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, action: rawAction, machine: res.data } : { ok: false, action: rawAction, error: res.error }) as Record<string, unknown>,
+        res.ok ? `VM lifecycle "${rawAction}" succeeded` : `VM lifecycle "${rawAction}" failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_exec': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const res = await execInInstabox(
+        {
+          machineId,
+          cmd: typeof args['cmd'] === 'string' ? args['cmd'] : undefined,
+          argv: Array.isArray(args['argv']) ? args['argv'].filter((v): v is string => typeof v === 'string') : undefined,
+          cwd: typeof args['cwd'] === 'string' ? args['cwd'] : undefined,
+          stdin: typeof args['stdin'] === 'string' ? args['stdin'] : undefined,
+          timeoutSeconds: typeof args['timeoutSeconds'] === 'number' ? args['timeoutSeconds'] : 60,
+          autoWake: args['autoWake'] !== false,
+        },
+        ctx.firebaseUser?.uid ?? null,
+      );
+      return finish(
+        res.ok,
+        res as unknown as Record<string, unknown>,
+        res.ok ? `vm_exec exited ${res.exitCode}` : `vm_exec failed: ${res.error || `exit ${res.exitCode}`}`,
+        res.ok ? 'ok' : 'warning',
+      );
+    }
+
+    case 'vm_list_files':
+    case 'vm_read_file': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const filePath = typeof args['path'] === 'string' && args['path'].trim() ? args['path'].trim() : '/data/home';
+      const res = await readInstaboxPath(machineId, filePath, ctx.firebaseUser?.uid ?? null);
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, machineId: res.machineId, path: filePath, entry: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+        res.ok ? `${name}: ${filePath}` : `${name} failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_write_file': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const filePath = typeof args['path'] === 'string' ? args['path'].trim() : '';
+      const rawContent = typeof args['content'] === 'string' ? args['content'] : '';
+      const payload = args['encoding'] === 'base64' ? Buffer.from(rawContent, 'base64') : rawContent;
+      const mode = typeof args['mode'] === 'string' ? args['mode'].trim() : undefined;
+      if (!filePath) {
+        return finish(false, { ok: false, error: '"path" is required.' }, 'vm_write_file missing path');
+      }
+      const res = await writeInstaboxFile(machineId, filePath, payload, ctx.firebaseUser?.uid ?? null, { parents: true, mode });
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, machineId: res.machineId, path: filePath, result: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+        res.ok ? `Wrote ${filePath} to VM` : `vm_write_file failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_desktop_control': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const action = typeof args['action'] === 'string' ? args['action'].trim().toLowerCase() : 'status';
+      if (!['status', 'install', 'start', 'stop'].includes(action)) {
+        return finish(false, { ok: false, error: 'action must be status, install, start, or stop.' }, 'Invalid vm_desktop_control action');
+      }
+      const res = await controlInstaboxDesktop(
+        machineId,
+        action as 'status' | 'install' | 'start' | 'stop',
+        ctx.firebaseUser?.uid ?? null,
+        {
+          width: typeof args['width'] === 'number' ? args['width'] : undefined,
+          height: typeof args['height'] === 'number' ? args['height'] : undefined,
+        },
+      );
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, machineId: res.machineId, desktop: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+        res.ok ? `vm_desktop_control(${action}) OK` : `vm_desktop_control failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_desktop_stream': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const res = await createInstaboxDesktopStream(machineId, ctx.firebaseUser?.uid ?? null, {
+        ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 900,
+        viewOnly: Boolean(args['viewOnly']),
+      });
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, machineId: res.machineId, stream: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+        res.ok ? `Issued live desktop stream URL` : `vm_desktop_stream failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_screenshot': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const display = typeof args['display'] === 'string' ? args['display'] : undefined;
+      const res = await captureInstaboxScreenshot(machineId, ctx.firebaseUser?.uid ?? null, display);
+      return finish(
+        res.ok,
+        res as unknown as Record<string, unknown>,
+        res.ok ? `Captured VM screenshot (${res.sizeBytes} bytes)` : `vm_screenshot failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_computer_action': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const actionInput: InstaboxComputerAction = {
+        action: String(args['action'] || '') as InstaboxComputerAction['action'],
+        x: typeof args['x'] === 'number' ? args['x'] : undefined,
+        y: typeof args['y'] === 'number' ? args['y'] : undefined,
+        toX: typeof args['toX'] === 'number' ? args['toX'] : undefined,
+        toY: typeof args['toY'] === 'number' ? args['toY'] : undefined,
+        button: args['button'] === 'middle' || args['button'] === 'right' ? args['button'] : 'left',
+        deltaY: typeof args['deltaY'] === 'number' ? args['deltaY'] : undefined,
+        text: typeof args['text'] === 'string' ? args['text'] : undefined,
+        key: typeof args['key'] === 'string' ? args['key'] : undefined,
+        url: typeof args['url'] === 'string' ? args['url'] : undefined,
+        display: typeof args['display'] === 'string' ? args['display'] : undefined,
+      };
+      const res = await runInstaboxComputerAction(machineId, actionInput, ctx.firebaseUser?.uid ?? null);
+      return finish(
+        res.ok,
+        res as unknown as Record<string, unknown>,
+        res.ok ? `vm_computer_action(${actionInput.action}) OK` : `vm_computer_action failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_browser_action': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const action = String(args['action'] || '').trim().toLowerCase() as 'navigate' | 'dom' | 'screenshot' | 'click' | 'fill' | 'eval';
+      const res = await runInstaboxBrowserAction(
+        machineId,
+        {
+          action,
+          url: typeof args['url'] === 'string' ? args['url'] : undefined,
+          selector: typeof args['selector'] === 'string' ? args['selector'] : undefined,
+          value: typeof args['value'] === 'string' ? args['value'] : undefined,
+          script: typeof args['script'] === 'string' ? args['script'] : undefined,
+        },
+        ctx.firebaseUser?.uid ?? null,
+      );
+      return finish(
+        res.ok,
+        res as unknown as Record<string, unknown>,
+        res.ok ? `vm_browser_action(${action}) OK` : `vm_browser_action failed`,
+      );
+    }
+
+    case 'vm_list_processes': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const res = await getInstaboxProcesses(machineId, ctx.firebaseUser?.uid ?? null, Boolean(args['all']));
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, machineId: res.machineId, ...(res.data || {}) } : { ok: false, error: res.error }) as Record<string, unknown>,
+        res.ok ? `Listed VM processes` : `vm_list_processes failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_get_metrics': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const res = await getInstaboxMetrics(machineId, ctx.firebaseUser?.uid ?? null);
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, machineId: res.machineId, metrics: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+        res.ok ? `Fetched VM metrics` : `vm_get_metrics failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_manage_ports': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const action = typeof args['action'] === 'string' ? args['action'].trim().toLowerCase() : 'list';
+      if (action === 'publish') {
+        const port = typeof args['port'] === 'number' ? args['port'] : Number(args['port']);
+        const res = await publishInstaboxPort(
+          machineId,
+          {
+            port,
+            name: typeof args['name'] === 'string' ? args['name'] : undefined,
+            access: args['access'] === 'private' ? 'private' : args['access'] === 'public' ? 'public' : undefined,
+            protocol: args['protocol'] === 'tcp' ? 'tcp' : args['protocol'] === 'http' ? 'http' : undefined,
+          },
+          ctx.firebaseUser?.uid ?? null,
+        );
+        return finish(
+          res.ok,
+          (res.ok ? { ok: true, machineId: res.machineId, port: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+          res.ok ? `Published VM port ${port}` : `vm_manage_ports publish failed: ${res.error}`,
+        );
+      }
+      const res = await listInstaboxPorts(machineId, ctx.firebaseUser?.uid ?? null);
+      return finish(
+        res.ok,
+        (res.ok ? { ok: true, machineId: res.machineId, ...(res.data || {}) } : { ok: false, error: res.error }) as Record<string, unknown>,
+        res.ok ? `Listed VM ports` : `vm_manage_ports failed: ${res.error}`,
+      );
+    }
+
     default: {
       if (name.startsWith('custom.')) {
         const rest = name.slice('custom.'.length);
@@ -3280,6 +3550,35 @@ export async function handleJsonRpcMessage(
         };
       }
       const outcome = await executeMcpToolCall(toolName, toolArgs, context);
+      const isPngImage =
+        outcome.data?.['mimeType'] === 'image/png' &&
+        typeof outcome.data?.['base64'] === 'string' &&
+        outcome.data['base64'].length > 0;
+
+      if (isPngImage) {
+        const base64Data = outcome.data['base64'] as string;
+        const { base64: _omitBase64, ...meta } = outcome.data;
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: Boolean(outcome.isError),
+            content: [
+              {
+                type: 'image',
+                data: base64Data,
+                mimeType: 'image/png',
+              },
+              {
+                type: 'text',
+                text: JSON.stringify(meta, null, 2),
+              },
+            ],
+            structuredContent: meta,
+          },
+        };
+      }
+
       return {
         jsonrpc: '2.0',
         id,

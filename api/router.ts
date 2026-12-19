@@ -69,6 +69,7 @@ import {
 import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from '../server/browserWorker.ts';
 import { handleCortex4Route } from '../server/cortex4Routes.ts';
 import { handleSandboxRoute } from '../server/sandboxRoutes.ts';
+import { handleInstaboxRoute } from '../server/instaboxRoutes.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -179,7 +180,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     res.statusCode = 204;
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Google-Access-Token');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.end();
     return;
   }
@@ -1157,6 +1158,22 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           return;
         }
         sendJson(res, sbx.status, sbx.data ?? {});
+        return;
+      }
+    }
+
+    if (pathname.startsWith('/api/instabox/')) {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const body = method === 'GET' || method === 'DELETE' ? {} : await readJsonBody(req);
+      const ibx = await handleInstaboxRoute({
+        pathname,
+        method,
+        searchParams: parsed.searchParams,
+        body,
+        firebaseUser,
+      });
+      if (ibx.handled) {
+        sendJson(res, ibx.status, ibx.data ?? {});
         return;
       }
     }

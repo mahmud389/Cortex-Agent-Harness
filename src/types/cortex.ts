@@ -12,6 +12,7 @@ export type AppView =
   | 'intelligence'
   | 'agents'
   | 'browser'
+  | 'vm'
   | 'security'
   | 'observability';
 

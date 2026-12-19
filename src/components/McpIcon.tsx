@@ -11,6 +11,7 @@ import {
   Layers,
   Mail,
   MessageSquare,
+  Monitor,
   MonitorCheck,
   Plug,
   Search,
@@ -97,6 +98,12 @@ export function McpIcon({ id, size = 18 }: { id: string; size?: number }) {
       return (
         <div className={`${TILE_BASE} bg-neutral-50 dark:bg-[#0d0d0d] border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200`}>
           <Terminal size={s} />
+        </div>
+      );
+    case 'instabox':
+      return (
+        <div className={`${TILE_BASE} bg-black dark:bg-white border-black dark:border-white text-white dark:text-black`}>
+          <Monitor size={s} />
         </div>
       );
     case 'filesystem':

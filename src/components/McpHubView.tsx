@@ -928,6 +928,14 @@ export function McpHubView({
                       >
                         Open Sandbox Studio
                       </button>
+                    ) : selectedMcpObj.id === 'instabox' ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('vm')}
+                        className="px-3 py-1.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer"
+                      >
+                        Open VM Studio
+                      </button>
                     ) : (
                       <button
                         type="button"

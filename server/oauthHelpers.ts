@@ -854,6 +854,9 @@ export function getEnvReadiness(): Array<{
     { key: 'POSTGRES_URL', configured: check('POSTGRES_URL'), required: false, category: 'External MCP', note: 'PostgreSQL schema & migration MCP' },
     { key: 'CLOUDFLARE_API_TOKEN', configured: check('CLOUDFLARE_API_TOKEN'), required: false, category: 'External MCP', note: 'Cloudflare Workers MCP' },
     { key: 'NOTION_API_KEY', configured: check('NOTION_API_KEY'), required: false, category: 'External MCP', note: 'Notion docs MCP' },
+    { key: 'INSTABOX_API_KEY', configured: check('INSTABOX_API_KEY'), required: false, category: 'Cloud VM', note: 'InstaBox API key (ibk_...) enabling full VM terminal, desktop, browser & computer use' },
+    { key: 'INSTABOX_DEFAULT_MACHINE', configured: check('INSTABOX_DEFAULT_MACHINE'), required: false, category: 'Cloud VM', note: 'Optional default VM ID (m_...) or sandbox name; auto-selects first VM if unset' },
+    { key: 'INSTABOX_API_BASE', configured: check('INSTABOX_API_BASE'), required: false, category: 'Cloud VM', note: 'Optional API base URL (defaults to https://api.instabox.sh)' },
   ];
 }
 

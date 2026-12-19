@@ -38,7 +38,7 @@ export interface CustomMcpRouteResponse {
   setCookie?: string;
 }
 
-const CATALOG_KEY_PROVIDERS = new Set(['postgres', 'cloudflare', 'linear', 'notion', 'slack']);
+const CATALOG_KEY_PROVIDERS = new Set(['instabox', 'postgres', 'cloudflare', 'linear', 'notion', 'slack']);
 
 function resolveCallbackRedirectUri(baseUrl?: string): string {
   // Prefer APP_URL when set (required in AI Studio iframe); otherwise derive from request base URL (Vercel)

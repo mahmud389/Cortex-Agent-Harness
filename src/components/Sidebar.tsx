@@ -49,7 +49,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
       { id: 'hub', label: 'Projects & MCP Hub', icon: Server },
-      { id: 'terminal', label: 'Terminal', icon: Terminal },
+      { id: 'terminal', label: 'Sandbox Studio', icon: Terminal },
       { id: 'files', label: 'Source Control', icon: FolderOpen },
       { id: 'browser', label: 'Browser Lab', icon: Globe },
       { id: 'agents', label: 'Agent Studio', icon: Bot },

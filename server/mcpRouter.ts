@@ -22,11 +22,14 @@ import {
   createDisposableProject,
   deleteDisposableProject,
   getDisposableProject,
+  isProjectRevoked,
   isValidHttpUrl,
   listCustomMcps,
   listDisposableProjects,
   removeCustomMcp,
+  revokeDisposableProject,
   sanitizeCustomMcp,
+  searchDisposableProjects,
   updateDisposableProjectFile,
   upsertDisposableProject,
 } from './cortexStore.ts';
@@ -43,6 +46,18 @@ import {
   sealDisposableProject,
   unsealDisposableProject,
 } from './projectSeal.ts';
+import {
+  analyzeSandboxMedia,
+  attachProjectToSandbox,
+  collectSandboxFilesForProject,
+  ensureSandboxSession,
+  getSandboxCapabilities,
+  listSandboxFiles,
+  readSandboxFile,
+  runSandboxCommand,
+  runSandboxPython,
+  writeSandboxFile,
+} from './sandboxEngine.ts';
 import { handlePlatformTool } from './platformHandlers.ts';
 import {
   buildGithubHeaders,
@@ -1692,6 +1707,14 @@ export async function executeMcpToolCall(
       let found = id
         ? getDisposableProject(id)
         : { found: false, expired: false, project: null };
+      if (found.revoked) {
+        return finish(
+          false,
+          { ok: false, live: true, revoked: true, id, error: 'This project link has been revoked and deleted.' },
+          `Project "${id}" was revoked`,
+          'warning',
+        );
+      }
       let source: 'memory' | 'firestore' | 'stateless_link' = 'memory';
 
       if (!found.found && !found.expired && id) {
@@ -1714,6 +1737,14 @@ export async function executeMcpToolCall(
       if (!found.found && !found.expired && sealedToken) {
         const unsealed = unsealDisposableProject(sealedToken, id || undefined);
         if (unsealed.ok) {
+          if (isProjectRevoked(unsealed.project.id)) {
+            return finish(
+              false,
+              { ok: false, live: true, revoked: true, id: unsealed.project.id, error: 'This project link has been revoked and deleted.' },
+              `Project "${unsealed.project.id}" was revoked`,
+              'warning',
+            );
+          }
           if (unsealed.expired) {
             return finish(
               false,
@@ -1876,7 +1907,9 @@ export async function executeMcpToolCall(
     }
 
     case 'cortex.delete_project':
-    case 'delete_project': {
+    case 'delete_project':
+    case 'cortex.revoke_project':
+    case 'revoke_project': {
       const id =
         typeof args['project_id'] === 'string' && args['project_id'].trim()
           ? args['project_id'].trim()
@@ -1887,6 +1920,7 @@ export async function executeMcpToolCall(
         return finish(false, { ok: false, error: 'Project "id" is required.' }, 'Missing project id');
       }
       const deletedMem = deleteDisposableProject(id, ctx.firebaseUser?.uid ?? null);
+      const revoked = revokeDisposableProject(id, ctx.firebaseUser?.uid ?? null);
       let deletedFirestore = false;
       let firestoreError: string | undefined;
 
@@ -1896,21 +1930,329 @@ export async function executeMcpToolCall(
         firestoreError = fsDel.error;
       }
 
-      const deleted = deletedMem || deletedFirestore;
+      const ok = revoked || deletedMem || deletedFirestore;
       return finish(
-        deleted,
+        ok,
         {
-          ok: deleted,
+          ok,
           live: true,
           id,
+          revoked,
           deleted_memory: deletedMem,
           deleted_firestore: deletedFirestore,
           ...(firestoreError ? { firestore_error: firestoreError } : {}),
+          note: deletedFirestore
+            ? 'Project deleted from Firestore and revoked in server cache.'
+            : 'Project revoked and removed from this server instance. Pass a Firebase ID token or revoke in the Cortex Hub to also remove any Firestore copy.',
         },
-        deleted
-          ? `Deleted project "${id}" (memory=${deletedMem}, firestore=${deletedFirestore})`
-          : `Project "${id}" not found or unauthorized`,
-        deleted ? 'ok' : 'warning',
+        ok
+          ? `Revoked & deleted project "${id}" (memory=${deletedMem}, firestore=${deletedFirestore})`
+          : `Project "${id}" could not be revoked (unauthorized)`,
+        ok ? 'ok' : 'warning',
+      );
+    }
+
+    case 'cortex.search_projects':
+    case 'search_projects': {
+      const base = resolveBaseUrl(ctx);
+      const queryStr =
+        typeof args['query'] === 'string'
+          ? args['query']
+          : typeof args['q'] === 'string'
+            ? args['q']
+            : '';
+      const extension = typeof args['extension'] === 'string' ? args['extension'] : undefined;
+      const hasHtml = Boolean(args['has_html']);
+      const limit = typeof args['limit'] === 'number' ? args['limit'] : 50;
+
+      const byId = new Map<string, ReturnType<typeof listDisposableProjects>[number]>();
+      let firestoreSynced = false;
+      if (ctx.firebaseUser?.uid && ctx.firebaseIdToken) {
+        const fsList = await firestoreListUserProjects(ctx.firebaseUser.uid, ctx.firebaseIdToken);
+        if (fsList.ok) {
+          firestoreSynced = true;
+          for (const p of fsList.projects) {
+            if (!isProjectRevoked(p.id)) {
+              upsertDisposableProject(p);
+              byId.set(p.id, p);
+            }
+          }
+        }
+      }
+      for (const p of listDisposableProjects(ctx.firebaseUser?.uid ?? null)) {
+        if (!byId.has(p.id)) byId.set(p.id, p);
+      }
+
+      const matches = searchDisposableProjects({
+        ownerUid: ctx.firebaseUser?.uid ?? null,
+        query: queryStr,
+        extension,
+        hasHtml,
+        limit,
+        source: Array.from(byId.values()),
+      }).map((p) => {
+        const sealed = sealDisposableProject(p);
+        return {
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          url: `${base}/p/${p.id}#d=${sealed}`,
+          api_url:
+            sealed.length <= 6000
+              ? `${base}/api/projects/${p.id}?d=${sealed}`
+              : `${base}/api/projects/${p.id}`,
+          ttl_minutes: p.ttlMinutes,
+          created_at: p.createdAt,
+          expires_at: p.expiresAt,
+          files_count: p.files.length,
+          file_paths: p.files.map((f) => f.path),
+        };
+      });
+
+      return finish(
+        true,
+        {
+          ok: true,
+          live: true,
+          query: queryStr,
+          firestore_synced: firestoreSynced,
+          count: matches.length,
+          projects: matches,
+        },
+        `Searched projects for "${queryStr || '*'}" → ${matches.length} match(es)`,
+      );
+    }
+
+    case 'cortex.sandbox_capabilities': {
+      const caps = getSandboxCapabilities(Boolean(args['refresh']));
+      return finish(
+        true,
+        caps as unknown as Record<string, unknown>,
+        `Sandbox capabilities: python=${caps.python.available} (${caps.python.version || 'none'}), ffmpeg=${caps.ffmpeg.available}`,
+      );
+    }
+
+    case 'cortex.sandbox_run_python': {
+      const sessionId =
+        typeof args['session_id'] === 'string' && args['session_id'].trim()
+          ? args['session_id'].trim()
+          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+      const result = await runSandboxPython(sessionId, {
+        code: typeof args['code'] === 'string' ? args['code'] : undefined,
+        scriptPath: typeof args['script_path'] === 'string' ? args['script_path'] : undefined,
+        args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
+        timeoutMs: typeof args['timeout_ms'] === 'number' ? args['timeout_ms'] : undefined,
+      });
+      return finish(
+        result.ok,
+        { session_id: sessionId, ...result },
+        result.ok
+          ? `Python executed in ${sessionId} (${result.durationMs}ms, ${result.artifacts.length} artifact(s))`
+          : `Python execution failed in ${sessionId}: ${result.error || result.stderr.slice(0, 120) || `exit ${result.exitCode}`}`,
+        result.ok ? 'ok' : 'warning',
+      );
+    }
+
+    case 'cortex.sandbox_exec': {
+      const command = typeof args['command'] === 'string' ? args['command'] : '';
+      if (!command.trim()) {
+        return finish(false, { ok: false, error: '"command" is required.' }, 'Missing sandbox command');
+      }
+      const sessionId =
+        typeof args['session_id'] === 'string' && args['session_id'].trim()
+          ? args['session_id'].trim()
+          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+      const result = await runSandboxCommand(
+        sessionId,
+        command,
+        typeof args['timeout_ms'] === 'number' ? args['timeout_ms'] : undefined,
+      );
+      return finish(
+        result.ok,
+        { session_id: sessionId, ...result },
+        result.ok
+          ? `Executed "${command.slice(0, 60)}" in ${sessionId} (${result.durationMs}ms)`
+          : `Sandbox command failed: ${result.error || `exit ${result.exitCode}`}`,
+        result.ok ? 'ok' : 'warning',
+      );
+    }
+
+    case 'cortex.sandbox_write_file': {
+      const filePath = typeof args['path'] === 'string' ? args['path'].trim() : '';
+      if (!filePath) {
+        return finish(false, { ok: false, error: '"path" is required.' }, 'Missing sandbox file path');
+      }
+      const sessionId =
+        typeof args['session_id'] === 'string' && args['session_id'].trim()
+          ? args['session_id'].trim()
+          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+      try {
+        const file = writeSandboxFile(sessionId, filePath, {
+          content: typeof args['content'] === 'string' ? args['content'] : undefined,
+          base64: typeof args['base64'] === 'string' ? args['base64'] : undefined,
+        });
+        return finish(
+          true,
+          { ok: true, session_id: sessionId, file },
+          `Wrote "${file.path}" (${file.size} bytes) to sandbox ${sessionId}`,
+        );
+      } catch (err) {
+        return finish(
+          false,
+          { ok: false, session_id: sessionId, error: err instanceof Error ? err.message : 'Write failed' },
+          'Sandbox file write failed',
+        );
+      }
+    }
+
+    case 'cortex.sandbox_list_files': {
+      const sessionId =
+        typeof args['session_id'] === 'string' && args['session_id'].trim()
+          ? args['session_id'].trim()
+          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+      const files = listSandboxFiles(sessionId);
+      return finish(
+        true,
+        { ok: true, session_id: sessionId, count: files.length, files },
+        `Listed ${files.length} file(s) in sandbox ${sessionId}`,
+      );
+    }
+
+    case 'cortex.sandbox_read_file': {
+      const filePath = typeof args['path'] === 'string' ? args['path'].trim() : '';
+      const sessionId = typeof args['session_id'] === 'string' ? args['session_id'].trim() : '';
+      if (!sessionId || !filePath) {
+        return finish(false, { ok: false, error: 'Both "session_id" and "path" are required.' }, 'Missing params');
+      }
+      try {
+        const data = readSandboxFile(sessionId, filePath, { asBase64: Boolean(args['as_base64']) });
+        return finish(
+          true,
+          { ok: true, session_id: sessionId, ...data },
+          `Read "${filePath}" from sandbox ${sessionId}`,
+        );
+      } catch (err) {
+        return finish(
+          false,
+          { ok: false, session_id: sessionId, error: err instanceof Error ? err.message : 'Read failed' },
+          'Sandbox read failed',
+        );
+      }
+    }
+
+    case 'cortex.sandbox_analyze_media': {
+      const filePath = typeof args['path'] === 'string' ? args['path'].trim() : '';
+      const sessionId = typeof args['session_id'] === 'string' ? args['session_id'].trim() : '';
+      if (!sessionId || !filePath) {
+        return finish(false, { ok: false, error: 'Both "session_id" and "path" are required.' }, 'Missing params');
+      }
+      try {
+        const analysis = await analyzeSandboxMedia(sessionId, filePath, {
+          extractFrame: Boolean(args['extract_frame']),
+          frameAtSeconds: typeof args['frame_at_seconds'] === 'number' ? args['frame_at_seconds'] : 0,
+        });
+        return finish(
+          true,
+          { session_id: sessionId, ...analysis },
+          `Analyzed "${filePath}" (${analysis.file.kind}, ${analysis.file.size} bytes)`,
+        );
+      } catch (err) {
+        return finish(
+          false,
+          { ok: false, session_id: sessionId, error: err instanceof Error ? err.message : 'Analysis failed' },
+          'Sandbox media analysis failed',
+        );
+      }
+    }
+
+    case 'cortex.sandbox_attach_project': {
+      const projectId = typeof args['project_id'] === 'string' ? args['project_id'].trim() : '';
+      if (!projectId) {
+        return finish(false, { ok: false, error: '"project_id" is required.' }, 'Missing project_id');
+      }
+      const sealedUrl = extractSealedTokenFromUrlOrValue(args['url'] ?? args['token']);
+      let lookup = getDisposableProject(projectId);
+      if (lookup.revoked) {
+        return finish(false, { ok: false, revoked: true, error: 'Project has been revoked.' }, 'Project revoked');
+      }
+      if (!lookup.found && !lookup.expired) {
+        const fsLookup = await firestoreGetDisposableProject(projectId);
+        if (fsLookup.found && fsLookup.project) {
+          upsertDisposableProject(fsLookup.project);
+          lookup = { found: true, expired: false, project: fsLookup.project };
+        }
+      }
+      if (!lookup.found && !lookup.expired && sealedUrl) {
+        const unsealed = unsealDisposableProject(sealedUrl, projectId);
+        if (unsealed.ok && !unsealed.expired) {
+          upsertDisposableProject(unsealed.project);
+          lookup = { found: true, expired: false, project: unsealed.project };
+        }
+      }
+      if (!lookup.found || !lookup.project) {
+        return finish(false, { ok: false, error: `Project "${projectId}" not found or expired.` }, 'Project not found');
+      }
+      const sessionId =
+        typeof args['session_id'] === 'string' && args['session_id'].trim()
+          ? args['session_id'].trim()
+          : undefined;
+      const attached = attachProjectToSandbox(sessionId || '', lookup.project);
+      return finish(
+        true,
+        {
+          ok: true,
+          session: attached.session,
+          files_attached: attached.filesWritten.length,
+          files: attached.filesWritten,
+        },
+        `Attached project "${lookup.project.name}" (${attached.filesWritten.length} files) to sandbox ${attached.session.id}`,
+      );
+    }
+
+    case 'cortex.sandbox_export_project': {
+      const sessionId = typeof args['session_id'] === 'string' ? args['session_id'].trim() : '';
+      if (!sessionId) {
+        return finish(false, { ok: false, error: '"session_id" is required.' }, 'Missing session_id');
+      }
+      const collected = collectSandboxFilesForProject(sessionId);
+      const projName =
+        typeof args['name'] === 'string' && args['name'].trim()
+          ? args['name'].trim()
+          : `sandbox-${sessionId}`;
+      const description =
+        typeof args['description'] === 'string' ? args['description'].trim() : 'Exported from Cortex Sandbox';
+      const created = createDisposableProject({
+        ownerUid: ctx.firebaseUser?.uid ?? null,
+        name: projName,
+        description,
+        ttlMinutes: args['ttl_minutes'] ?? 60,
+        html: collected.html,
+        files: collected.files,
+      });
+
+      let persistence: 'firestore+stateless_link' | 'stateless_link' = 'stateless_link';
+      if (ctx.firebaseUser?.uid && ctx.firebaseIdToken) {
+        const fsRes = await firestoreCreateUserProject(created, ctx.firebaseUser.uid, ctx.firebaseIdToken);
+        if (fsRes.ok) persistence = 'firestore+stateless_link';
+      }
+      const sealed = sealDisposableProject(created);
+      const base = resolveBaseUrl(ctx);
+      const shareUrl = `${base}/p/${created.id}#d=${sealed}`;
+      return finish(
+        true,
+        {
+          ok: true,
+          id: created.id,
+          name: created.name,
+          url: shareUrl,
+          share_url: shareUrl,
+          files_count: created.files.length,
+          skipped_binary_count: collected.skippedBinaryCount,
+          ttl_minutes: created.ttlMinutes,
+          expires_at: created.expiresAt,
+          persistence,
+        },
+        `Exported sandbox ${sessionId} to project "${created.name}" (${created.files.length} files)`,
       );
     }
 

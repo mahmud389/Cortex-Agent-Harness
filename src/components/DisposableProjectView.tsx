@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Check, Clock, Copy, FileCode2, Trash2 } from 'lucide-react';
 import { CortexLogo } from './CortexLogo';
-import { getDisposableProjectDoc, saveDisposableProjectDoc } from '../lib/firestoreSync';
+import {
+  deleteDisposableProjectDoc,
+  getDisposableProjectDoc,
+  saveDisposableProjectDoc,
+} from '../lib/firestoreSync';
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import type { DisposableProject } from '../types/cortex';
 
@@ -41,10 +45,12 @@ function formatRemaining(expiresAt: string): string {
 }
 
 export function DisposableProjectView({ projectId, onGoHome }: DisposableProjectViewProps) {
-  const { user } = useFirebaseAuth();
+  const { user, getFreshIdToken } = useFirebaseAuth();
   const [project, setProject] = useState<DisposableProject | null>(null);
   const [loading, setLoading] = useState(true);
   const [expired, setExpired] = useState(false);
+  const [revoked, setRevoked] = useState(false);
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [selectedFile, setSelectedFile] = useState(0);
   const [tab, setTab] = useState<'preview' | 'files'>('preview');
@@ -65,8 +71,10 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
       try {
         const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}`);
         if (resp.status === 410) {
+          const payload = (await resp.json().catch(() => ({}))) as { revoked?: boolean };
           if (active) {
-            setExpired(true);
+            if (payload.revoked) setRevoked(true);
+            else setExpired(true);
             setLoading(false);
           }
           return;
@@ -93,8 +101,10 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
             body: JSON.stringify({ id: projectId, token: sealedToken }),
           });
           if (resolveResp.status === 410) {
+            const payload = (await resolveResp.json().catch(() => ({}))) as { revoked?: boolean };
             if (active) {
-              setExpired(true);
+              if (payload.revoked) setRevoked(true);
+              else setExpired(true);
               setLoading(false);
             }
             return;
@@ -170,6 +180,23 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
     window.setTimeout(() => setCopied(false), 1600);
   };
 
+  const handleRevoke = async () => {
+    const fbToken = await getFreshIdToken();
+    const headers: Record<string, string> = {};
+    if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
+    await fetch(`/api/projects/${encodeURIComponent(projectId)}/revoke`, { method: 'POST', headers });
+    if (user) {
+      try {
+        await deleteDisposableProjectDoc(projectId);
+      } catch {
+        // Already deleted
+      }
+    }
+    setRevoked(true);
+    setConfirmRevoke(false);
+    setProject(null);
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen w-screen vercel-grid-bg bg-black text-neutral-300 flex items-center justify-center p-6">
@@ -182,7 +209,7 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
     );
   }
 
-  if (isNowExpired || notFound || !project) {
+  if (revoked || isNowExpired || notFound || !project) {
     return (
       <div className="min-h-screen w-screen vercel-grid-bg bg-black text-[#ededed] flex items-center justify-center p-6">
         <div className="max-w-md w-full rounded-2xl bg-[#0a0a0a] border border-neutral-800 p-6 text-center space-y-4">
@@ -190,12 +217,18 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
             <CortexLogo size="lg" animated pulse showText={false} />
           </div>
           <h1 className="text-base font-semibold tracking-[-0.02em] text-white">
-            {isNowExpired ? 'Disposable Project Expired' : 'Project Not Found'}
+            {revoked
+              ? 'Project Link Revoked'
+              : isNowExpired
+                ? 'Disposable Project Expired'
+                : 'Project Not Found'}
           </h1>
           <p className="text-xs text-neutral-400 leading-relaxed">
-            {isNowExpired
-              ? `This timed project (${projectId}) reached its expiration limit and is no longer available.`
-              : `No active disposable project matches "${projectId}". It may have expired or been deleted.`}
+            {revoked
+              ? `This project link (${projectId}) was revoked and deleted.`
+              : isNowExpired
+                ? `This timed project (${projectId}) reached its expiration limit and is no longer available.`
+                : `No active disposable project matches "${projectId}". It may have expired, been revoked, or been deleted.`}
           </p>
           <button
             type="button"
@@ -272,6 +305,33 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
             {copied ? <Check size={12} className="text-white" /> : <Copy size={12} />}
             <span className="hidden sm:inline">{copied ? 'Copied' : 'Copy Link'}</span>
           </button>
+          {user && (confirmRevoke ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void handleRevoke()}
+                className="px-2.5 py-1.5 rounded-lg bg-white text-black text-xs font-medium cursor-pointer"
+              >
+                Confirm Revoke
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmRevoke(false)}
+                className="px-2 py-1.5 rounded-lg border border-neutral-800 text-xs text-neutral-400 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmRevoke(true)}
+              className="p-1.5 rounded-lg bg-[#0a0a0a] border border-neutral-800 hover:border-neutral-600 text-neutral-400 hover:text-white cursor-pointer"
+              title="Revoke & delete project link"
+            >
+              <Trash2 size={13} />
+            </button>
+          ))}
         </div>
       </header>
 

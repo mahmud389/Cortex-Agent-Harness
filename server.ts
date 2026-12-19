@@ -37,7 +37,10 @@ import {
   createDisposableProject,
   deleteDisposableProject,
   getDisposableProject,
+  isProjectRevoked,
   listDisposableProjects,
+  revokeDisposableProject,
+  searchDisposableProjects,
   upsertDisposableProject,
 } from './server/cortexStore.ts';
 import {
@@ -51,6 +54,7 @@ import {
   sealDisposableProject,
   unsealDisposableProject,
 } from './server/projectSeal.ts';
+import { handleSandboxRoute } from './server/sandboxRoutes.ts';
 
 dotenv.config();
 
@@ -60,7 +64,7 @@ const GITHUB_SCOPE = 'read:user repo';
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '25mb' }));
 app.use(cookieParser());
 
 const BASE_COOKIE_OPTIONS = {
@@ -442,9 +446,19 @@ app.get('/api/projects', async (req, res) => {
     if (!byId.has(p.id)) byId.set(p.id, p);
   }
 
-  const projects = Array.from(byId.values())
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .map((p) => ({
+  const q = typeof req.query['q'] === 'string' ? req.query['q'] : '';
+  const extension = typeof req.query['extension'] === 'string' ? req.query['extension'] : undefined;
+  const hasHtml = req.query['hasHtml'] === '1';
+
+  const projects = searchDisposableProjects({
+    ownerUid: firebaseUser?.uid ?? null,
+    query: q,
+    extension,
+    hasHtml,
+    source: Array.from(byId.values()),
+  }).map((p) => {
+    const sealed = sealDisposableProject(p);
+    return {
       id: p.id,
       name: p.name,
       description: p.description,
@@ -453,9 +467,11 @@ app.get('/api/projects', async (req, res) => {
       ttlMinutes: p.ttlMinutes,
       createdAt: p.createdAt,
       expiresAt: p.expiresAt,
-      url: `${baseUrl}/p/${p.id}`,
-    }));
-  res.json({ projects, firestore_synced: firestoreSynced });
+      url: `${baseUrl}/p/${p.id}#d=${sealed}`,
+      shortUrl: firestoreSynced ? `${baseUrl}/p/${p.id}` : undefined,
+    };
+  });
+  res.json({ projects, count: projects.length, firestore_synced: firestoreSynced });
 });
 
 app.post('/api/projects', async (req, res) => {
@@ -534,6 +550,14 @@ app.post('/api/projects/resolve', (req, res) => {
     return;
   }
   const proj = unsealed.project;
+  if (isProjectRevoked(proj.id)) {
+    res.status(410).json({
+      ok: false,
+      revoked: true,
+      error: 'This disposable project link has been revoked and deleted.',
+    });
+    return;
+  }
   upsertDisposableProject(proj);
   res.json({
     ok: true,
@@ -585,6 +609,10 @@ app.get('/api/projects/:id', async (req, res) => {
     }
   }
 
+  if (lookup.revoked) {
+    res.status(410).json({ error: 'This disposable project link has been revoked and deleted.', revoked: true });
+    return;
+  }
   if (lookup.expired) {
     res.status(410).json({ error: 'This disposable project has expired and been removed.', expired: true });
     return;
@@ -610,18 +638,78 @@ app.get('/api/projects/:id', async (req, res) => {
   });
 });
 
-app.delete('/api/projects/:id', async (req, res) => {
+app.post('/api/projects/:id/revoke', async (req, res) => {
   const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
   const id = req.params.id.trim();
   const deletedMem = id ? deleteDisposableProject(id, firebaseUser?.uid ?? null) : false;
+  const revoked = id ? revokeDisposableProject(id, firebaseUser?.uid ?? null) : false;
   let deletedFs = false;
   if (id && rawFbToken) {
     const fsDel = await firestoreDeleteUserProject(id, rawFbToken);
     deletedFs = fsDel.ok;
   }
-  const deleted = deletedMem || deletedFs;
-  res.status(deleted ? 200 : 404).json({ ok: deleted, id, deleted_memory: deletedMem, deleted_firestore: deletedFs });
+  const ok = revoked || deletedMem || deletedFs;
+  res.status(ok ? 200 : 403).json({
+    ok,
+    id,
+    revoked,
+    deleted_memory: deletedMem,
+    deleted_firestore: deletedFs,
+  });
+});
+
+app.delete('/api/projects/:id', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
+  const id = req.params.id.trim();
+  const deletedMem = id ? deleteDisposableProject(id, firebaseUser?.uid ?? null) : false;
+  const revoked = id ? revokeDisposableProject(id, firebaseUser?.uid ?? null) : false;
+  let deletedFs = false;
+  if (id && rawFbToken) {
+    const fsDel = await firestoreDeleteUserProject(id, rawFbToken);
+    deletedFs = fsDel.ok;
+  }
+  const deleted = revoked || deletedMem || deletedFs;
+  res.status(deleted ? 200 : 404).json({
+    ok: deleted,
+    id,
+    revoked,
+    deleted_memory: deletedMem,
+    deleted_firestore: deletedFs,
+  });
+});
+
+// Cortex Sandbox Studio routes (shared handler with api/router.ts)
+app.all(/^\/api\/sandbox\/.+/, async (req, res) => {
+  try {
+    const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
+    const parsed = new URL(req.originalUrl || req.url, 'http://localhost');
+    const body =
+      req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const sbx = await handleSandboxRoute({
+      pathname: parsed.pathname.replace(/\/+$/, ''),
+      method: req.method.toUpperCase(),
+      searchParams: parsed.searchParams,
+      body,
+      baseUrl: getRequestBaseUrl(req),
+      firebaseUser,
+      firebaseIdToken: rawFbToken,
+    });
+    if (sbx.rawBuffer) {
+      res.status(sbx.status);
+      res.setHeader('Content-Type', sbx.contentType || 'application/octet-stream');
+      if (sbx.contentDisposition) res.setHeader('Content-Disposition', sbx.contentDisposition);
+      res.end(sbx.rawBuffer);
+      return;
+    }
+    res.status(sbx.status).json(sbx.data ?? {});
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected sandbox error' });
+  }
 });
 
 // Cortex 4.0 Engineering Infrastructure routes (shared handler with api/router.ts)

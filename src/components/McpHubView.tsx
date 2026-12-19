@@ -9,8 +9,10 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  Search,
   Server,
   ShieldCheck,
+  Terminal,
   Trash2,
 } from 'lucide-react';
 import { McpIcon } from './McpIcon';
@@ -50,6 +52,7 @@ interface McpHubViewProps {
   tokens: BearerTokenMeta[];
   savedApps: SavedAppItem[];
   onNavigate: (view: AppView) => void;
+  onOpenInSandbox?: (project: DisposableProject) => void;
   onRefresh: () => void;
   onSignOut: () => void;
   userName: string;
@@ -70,6 +73,7 @@ export function McpHubView({
   tokens,
   savedApps,
   onNavigate,
+  onOpenInSandbox,
   onRefresh,
   onSignOut,
   userName,
@@ -95,6 +99,9 @@ export function McpHubView({
   const [newProjName, setNewProjName] = useState('');
   const [newProjTtl, setNewProjTtl] = useState(60);
   const [newProjMsg, setNewProjMsg] = useState<string | null>(null);
+  const [projSearch, setProjSearch] = useState('');
+  const [projFilter, setProjFilter] = useState<'all' | 'html' | 'multi' | 'expiring'>('all');
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
 
   const endpointUrl = `${window.location.origin}/api/mcp`;
 
@@ -189,7 +196,7 @@ export function McpHubView({
     const fbToken = await getFreshIdToken();
     const headers: Record<string, string> = {};
     if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
-    await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
+    await fetch(`/api/projects/${encodeURIComponent(id)}/revoke`, { method: 'POST', headers });
     if (user) {
       try {
         await deleteDisposableProjectDoc(id);
@@ -197,8 +204,25 @@ export function McpHubView({
         // Already deleted or server-side delete completed
       }
     }
+    setConfirmRevokeId(null);
+    setNewProjMsg(`Revoked & deleted project "${id}".`);
     onRefresh();
   };
+
+  const filteredDisposableProjects = disposableProjects.filter((p) => {
+    const minsLeft = Math.max(0, (Date.parse(p.expiresAt) - Date.now()) / 60000);
+    if (projFilter === 'html' && !p.html?.trim()) return false;
+    if (projFilter === 'multi' && p.files.length < 2) return false;
+    if (projFilter === 'expiring' && minsLeft > 60) return false;
+    const q = projSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      p.id.toLowerCase().includes(q) ||
+      p.description.toLowerCase().includes(q) ||
+      p.files.some((f) => f.path.toLowerCase().includes(q))
+    );
+  });
 
   const copyText = (text: string, key: string) => {
     navigator.clipboard.writeText(text);
@@ -917,57 +941,138 @@ export function McpHubView({
           )}
 
           {disposableProjects.length > 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {disposableProjects.map((p) => {
-                const projectUrl = p.url || `${window.location.origin}/p/${p.id}`;
-                const minsLeft = Math.max(0, Math.round((Date.parse(p.expiresAt) - Date.now()) / 60000));
-                return (
-                  <div
-                    key={p.id}
-                    className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-3.5 space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-black dark:text-white truncate">
-                          {p.name}
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                <div className="relative flex-1">
+                  <Search
+                    size={13}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-500 pointer-events-none"
+                  />
+                  <input
+                    type="text"
+                    value={projSearch}
+                    onChange={(e) => setProjSearch(e.target.value)}
+                    placeholder="Search projects by name, ID, description, or filename..."
+                    className={`w-full pl-8 ${INPUT_CLASS}`}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {[
+                    { id: 'all' as const, label: 'All' },
+                    { id: 'html' as const, label: 'HTML' },
+                    { id: 'multi' as const, label: 'Multi-file' },
+                    { id: 'expiring' as const, label: '<1h left' },
+                  ].map((flt) => (
+                    <button
+                      key={flt.id}
+                      type="button"
+                      onClick={() => setProjFilter(flt.id)}
+                      className={`h-8 px-2.5 rounded-md text-[11px] font-medium cursor-pointer border transition-colors ${
+                        projFilter === flt.id
+                          ? 'bg-black dark:bg-white text-white dark:text-black border-black dark:border-white'
+                          : 'bg-white dark:bg-black text-neutral-600 dark:text-neutral-400 border-neutral-200 dark:border-neutral-800 hover:text-black dark:hover:text-white'
+                      }`}
+                    >
+                      {flt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="text-[11px] font-mono text-neutral-500 tabular-nums">
+                Showing {filteredDisposableProjects.length} of {disposableProjects.length} project(s)
+              </div>
+
+              {filteredDisposableProjects.length === 0 ? (
+                <div className="rounded-md border border-dashed border-neutral-200 dark:border-neutral-800 p-5 text-center text-xs text-neutral-500">
+                  No projects match &ldquo;{projSearch}&rdquo; with the selected filter.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {filteredDisposableProjects.map((p) => {
+                    const projectUrl = p.url || `${window.location.origin}/p/${p.id}`;
+                    const minsLeft = Math.max(0, Math.round((Date.parse(p.expiresAt) - Date.now()) / 60000));
+                    const isConfirming = confirmRevokeId === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-3.5 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-black dark:text-white truncate">
+                              {p.name}
+                            </div>
+                            <div className="text-[10.5px] font-mono text-neutral-500 truncate tabular-nums">
+                              {p.id} ·{' '}
+                              {minsLeft >= 1440
+                                ? `${Math.floor(minsLeft / 1440)}d left`
+                                : minsLeft >= 60
+                                  ? `${Math.floor(minsLeft / 60)}h left`
+                                  : `${minsLeft}m left`}{' '}
+                              · {p.files.length} files
+                            </div>
+                          </div>
+                          {isConfirming ? (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteProject(p.id)}
+                                className="px-2 py-1 rounded bg-black dark:bg-white text-white dark:text-black text-[10px] font-mono font-medium cursor-pointer"
+                              >
+                                Revoke
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRevokeId(null)}
+                                className="px-1.5 py-1 rounded border border-neutral-300 dark:border-neutral-700 text-[10px] font-mono text-neutral-500 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRevokeId(p.id)}
+                              className="text-neutral-500 hover:text-black dark:hover:text-white p-1 cursor-pointer shrink-0"
+                              title="Revoke & delete project"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
-                        <div className="text-[10.5px] font-mono text-neutral-500 tabular-nums">
-                          {minsLeft >= 1440
-                            ? `${Math.floor(minsLeft / 1440)}d left`
-                            : minsLeft >= 60
-                              ? `${Math.floor(minsLeft / 60)}h left`
-                              : `${minsLeft}m left`} · {p.files.length} files
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <a
+                            href={projectUrl}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-black dark:bg-white text-white dark:text-black text-[11px] font-medium"
+                          >
+                            <ExternalLink size={11} />
+                            Open
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => copyText(projectUrl, `prj_${p.id}`)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                          >
+                            {copiedKey === `prj_${p.id}` ? <Check size={11} /> : <Copy size={11} />}
+                            Copy URL
+                          </button>
+                          {onOpenInSandbox && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenInSandbox(p)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-700 dark:text-neutral-300 hover:border-black dark:hover:border-neutral-500 cursor-pointer"
+                            >
+                              <Terminal size={11} />
+                              Sandbox
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteProject(p.id)}
-                        className="text-neutral-500 hover:text-black dark:hover:text-white p-1 cursor-pointer shrink-0"
-                        title="Delete project"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <a
-                        href={`/p/${p.id}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-black dark:bg-white text-white dark:text-black text-[11px] font-medium"
-                      >
-                        <ExternalLink size={11} />
-                        Open
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => copyText(projectUrl, `prj_${p.id}`)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
-                      >
-                        {copiedKey === `prj_${p.id}` ? <Check size={11} /> : <Copy size={11} />}
-                        Copy URL
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </section>

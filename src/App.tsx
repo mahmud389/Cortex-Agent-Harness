@@ -102,6 +102,7 @@ export default function App() {
   const [envVars, setEnvVars] = useState<EnvReadinessVar[]>([]);
   const [tokens, setTokens] = useState<BearerTokenMeta[]>([]);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
+  const [sandboxProject, setSandboxProject] = useState<DisposableProject | null>(null);
 
   const sharedProjectId = window.location.pathname.startsWith('/p/')
     ? decodeURIComponent(window.location.pathname.slice(3).replace(/\/+$/, ''))
@@ -493,6 +494,10 @@ export default function App() {
           tokens={tokens}
           savedApps={DEFAULT_SAVED_APPS}
           onNavigate={setActiveView}
+          onOpenInSandbox={(project) => {
+            setSandboxProject(project);
+            setActiveView('terminal');
+          }}
           onRefresh={refreshServerState}
           onSignOut={() => {
             void signOutUser();
@@ -509,7 +514,13 @@ export default function App() {
       )}
 
       {activeView === 'terminal' && (
-        <TerminalView files={files} onRefresh={refreshServerState} />
+        <TerminalView
+          files={files}
+          disposableProjects={disposableProjects}
+          initialProject={sandboxProject}
+          onClearInitialProject={() => setSandboxProject(null)}
+          onRefresh={refreshServerState}
+        />
       )}
 
       {activeView === 'library' && (

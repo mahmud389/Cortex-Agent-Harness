@@ -34,6 +34,7 @@ export interface StoredDisposableProject {
 
 const customMcpsMap = new Map<string, StoredCustomMcp>();
 const projectsMap = new Map<string, StoredDisposableProject>();
+const revokedProjectIds = new Map<string, string>(); // id -> revokedAt ISO
 
 export function clampTtlMinutes(raw: unknown): number {
   const coerced =
@@ -186,11 +187,71 @@ export function createDisposableProject(input: {
   return record;
 }
 
+export function isProjectRevoked(id: string): boolean {
+  return revokedProjectIds.has(id);
+}
+
+export function getRevokedAt(id: string): string | null {
+  return revokedProjectIds.get(id) ?? null;
+}
+
+export function revokeDisposableProject(id: string, ownerUid?: string | null): boolean {
+  const existing = projectsMap.get(id);
+  if (existing && ownerUid && existing.ownerUid && existing.ownerUid !== ownerUid) {
+    return false;
+  }
+  projectsMap.delete(id);
+  revokedProjectIds.set(id, new Date().toISOString());
+  // Keep revocation map bounded
+  while (revokedProjectIds.size > 5000) {
+    const oldest = revokedProjectIds.keys().next().value;
+    if (!oldest) break;
+    revokedProjectIds.delete(oldest);
+  }
+  return true;
+}
+
+export function searchDisposableProjects(opts: {
+  ownerUid?: string | null;
+  query?: string;
+  extension?: string;
+  hasHtml?: boolean;
+  limit?: number;
+  source?: StoredDisposableProject[];
+}): StoredDisposableProject[] {
+  pruneExpiredProjects();
+  const base = opts.source ?? listDisposableProjects(opts.ownerUid ?? null);
+  const q = (opts.query || '').trim().toLowerCase();
+  const ext = (opts.extension || '').trim().toLowerCase().replace(/^\./, '');
+  const limit = Math.max(1, Math.min(100, opts.limit ?? 50));
+
+  return base
+    .filter((p) => {
+      if (isProjectRevoked(p.id)) return false;
+      if (p.expiresAtMs <= Date.now()) return false;
+      if (opts.hasHtml && !p.html.trim()) return false;
+      if (ext && !p.files.some((f) => f.path.toLowerCase().endsWith(`.${ext}`))) return false;
+      if (!q) return true;
+      return (
+        p.id.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.files.some((f) => f.path.toLowerCase().includes(q))
+      );
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, limit);
+}
+
 export function getDisposableProject(id: string): {
   found: boolean;
   expired: boolean;
+  revoked?: boolean;
   project: StoredDisposableProject | null;
 } {
+  if (revokedProjectIds.has(id)) {
+    return { found: false, expired: false, revoked: true, project: null };
+  }
   const existing = projectsMap.get(id);
   if (!existing) return { found: false, expired: false, project: null };
   if (existing.expiresAtMs <= Date.now()) {
@@ -203,7 +264,7 @@ export function getDisposableProject(id: string): {
 export function listDisposableProjects(ownerUid?: string | null): StoredDisposableProject[] {
   pruneExpiredProjects();
   return Array.from(projectsMap.values())
-    .filter((p) => !ownerUid || !p.ownerUid || p.ownerUid === ownerUid)
+    .filter((p) => !revokedProjectIds.has(p.id) && (!ownerUid || !p.ownerUid || p.ownerUid === ownerUid))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -211,11 +272,13 @@ export function deleteDisposableProject(id: string, ownerUid?: string | null): b
   const existing = projectsMap.get(id);
   if (!existing) return false;
   if (ownerUid && existing.ownerUid && existing.ownerUid !== ownerUid) return false;
+  revokedProjectIds.set(id, new Date().toISOString());
   return projectsMap.delete(id);
 }
 
 export function upsertDisposableProject(project: StoredDisposableProject): StoredDisposableProject {
   pruneExpiredProjects();
+  if (revokedProjectIds.has(project.id)) return project;
   projectsMap.set(project.id, project);
   return project;
 }

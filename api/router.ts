@@ -45,11 +45,14 @@ import {
   createDisposableProject,
   deleteDisposableProject,
   getDisposableProject,
+  isProjectRevoked,
   isValidHttpUrl,
   listCustomMcps,
   listDisposableProjects,
   removeCustomMcp,
+  revokeDisposableProject,
   sanitizeCustomMcp,
+  searchDisposableProjects,
   upsertDisposableProject,
   type CustomMcpAuthMode,
 } from '../server/cortexStore.ts';
@@ -66,6 +69,7 @@ import {
 } from '../server/projectSeal.ts';
 import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from '../server/browserWorker.ts';
 import { handleCortex4Route } from '../server/cortex4Routes.ts';
+import { handleSandboxRoute } from '../server/sandboxRoutes.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -887,9 +891,21 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         if (!byId.has(p.id)) byId.set(p.id, p);
       }
 
-      const projects = Array.from(byId.values())
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .map((p) => ({
+      const q = parsed.searchParams.get('q') || '';
+      const extension = parsed.searchParams.get('extension') || undefined;
+      const hasHtml = parsed.searchParams.get('hasHtml') === '1';
+
+      const filtered = searchDisposableProjects({
+        ownerUid: firebaseUser?.uid ?? null,
+        query: q,
+        extension,
+        hasHtml,
+        source: Array.from(byId.values()),
+      });
+
+      const projects = filtered.map((p) => {
+        const sealed = sealDisposableProject(p);
+        return {
           id: p.id,
           name: p.name,
           description: p.description,
@@ -898,9 +914,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           ttlMinutes: p.ttlMinutes,
           createdAt: p.createdAt,
           expiresAt: p.expiresAt,
-          url: `${baseUrl}/p/${p.id}`,
-        }));
-      sendJson(res, 200, { projects, firestore_synced: firestoreSynced });
+          url: `${baseUrl}/p/${p.id}#d=${sealed}`,
+          shortUrl: firestoreSynced ? `${baseUrl}/p/${p.id}` : undefined,
+        };
+      });
+      sendJson(res, 200, { projects, count: projects.length, firestore_synced: firestoreSynced });
       return;
     }
     if (pathname === '/api/projects' && method === 'POST') {
@@ -979,6 +997,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         return;
       }
       const proj = unsealed.project;
+      if (isProjectRevoked(proj.id)) {
+        sendJson(res, 410, {
+          ok: false,
+          revoked: true,
+          error: 'This disposable project link has been revoked and deleted.',
+        });
+        return;
+      }
       upsertDisposableProject(proj);
       sendJson(res, 200, {
         ok: true,
@@ -1029,6 +1055,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         }
       }
 
+      if (lookup.revoked) {
+        sendJson(res, 410, { error: 'This disposable project link has been revoked and deleted.', revoked: true });
+        return;
+      }
       if (lookup.expired) {
         sendJson(res, 410, { error: 'This disposable project has expired and been removed.', expired: true });
         return;
@@ -1054,6 +1084,34 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       });
       return;
     }
+    if (pathname.startsWith('/api/projects/') && pathname.endsWith('/revoke') && method === 'POST') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
+      const id = pathname.slice('/api/projects/'.length, -'/revoke'.length).trim();
+      if (!id) {
+        sendJson(res, 400, { ok: false, error: 'Project id is required.' });
+        return;
+      }
+      const deletedMem = deleteDisposableProject(id, firebaseUser?.uid ?? null);
+      const revoked = revokeDisposableProject(id, firebaseUser?.uid ?? null);
+      let deletedFs = false;
+      if (rawFbToken) {
+        const fsDel = await firestoreDeleteUserProject(id, rawFbToken);
+        deletedFs = fsDel.ok;
+      }
+      const ok = revoked || deletedMem || deletedFs;
+      sendJson(res, ok ? 200 : 403, {
+        ok,
+        id,
+        revoked,
+        deleted_memory: deletedMem,
+        deleted_firestore: deletedFs,
+      });
+      return;
+    }
     if (pathname.startsWith('/api/projects/') && method === 'DELETE') {
       const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
       const rawFbToken =
@@ -1062,14 +1120,50 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           : null;
       const id = pathname.slice('/api/projects/'.length).trim();
       const deletedMem = id ? deleteDisposableProject(id, firebaseUser?.uid ?? null) : false;
+      const revoked = id ? revokeDisposableProject(id, firebaseUser?.uid ?? null) : false;
       let deletedFs = false;
       if (id && rawFbToken) {
         const fsDel = await firestoreDeleteUserProject(id, rawFbToken);
         deletedFs = fsDel.ok;
       }
-      const deleted = deletedMem || deletedFs;
-      sendJson(res, deleted ? 200 : 404, { ok: deleted, id, deleted_memory: deletedMem, deleted_firestore: deletedFs });
+      const deleted = revoked || deletedMem || deletedFs;
+      sendJson(res, deleted ? 200 : 404, {
+        ok: deleted,
+        id,
+        revoked,
+        deleted_memory: deletedMem,
+        deleted_firestore: deletedFs,
+      });
       return;
+    }
+
+    if (pathname.startsWith('/api/sandbox/')) {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
+      const body = method === 'GET' || method === 'DELETE' ? {} : await readJsonBody(req);
+      const sbx = await handleSandboxRoute({
+        pathname,
+        method,
+        searchParams: parsed.searchParams,
+        body,
+        baseUrl,
+        firebaseUser,
+        firebaseIdToken: rawFbToken,
+      });
+      if (sbx.handled) {
+        if (sbx.rawBuffer) {
+          res.statusCode = sbx.status;
+          res.setHeader('Content-Type', sbx.contentType || 'application/octet-stream');
+          if (sbx.contentDisposition) res.setHeader('Content-Disposition', sbx.contentDisposition);
+          res.end(sbx.rawBuffer);
+          return;
+        }
+        sendJson(res, sbx.status, sbx.data ?? {});
+        return;
+      }
     }
 
     if (pathname.startsWith('/api/v4/')) {

@@ -1,8 +1,26 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Check, Clock, Copy, FileCode2, Trash2 } from 'lucide-react';
 import { CortexLogo } from './CortexLogo';
-import { getDisposableProjectDoc } from '../lib/firestoreSync';
+import { getDisposableProjectDoc, saveDisposableProjectDoc } from '../lib/firestoreSync';
+import { useFirebaseAuth } from '../context/FirebaseContext';
 import type { DisposableProject } from '../types/cortex';
+
+function readSealedTokenFromLocation(): string | null {
+  try {
+    const hash = window.location.hash.replace(/^#/, '');
+    if (hash) {
+      const hp = new URLSearchParams(hash);
+      const fromHash = hp.get('d');
+      if (fromHash && fromHash.startsWith('v1.')) return fromHash;
+    }
+    const sp = new URLSearchParams(window.location.search);
+    const fromQuery = sp.get('d');
+    if (fromQuery && fromQuery.startsWith('v1.')) return fromQuery;
+  } catch {
+    // Ignore malformed URLs
+  }
+  return null;
+}
 
 interface DisposableProjectViewProps {
   projectId: string;
@@ -23,6 +41,7 @@ function formatRemaining(expiresAt: string): string {
 }
 
 export function DisposableProjectView({ projectId, onGoHome }: DisposableProjectViewProps) {
+  const { user } = useFirebaseAuth();
   const [project, setProject] = useState<DisposableProject | null>(null);
   const [loading, setLoading] = useState(true);
   const [expired, setExpired] = useState(false);
@@ -30,6 +49,7 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
   const [selectedFile, setSelectedFile] = useState(0);
   const [tab, setTab] = useState<'preview' | 'files'>('preview');
   const [copied, setCopied] = useState(false);
+  const [syncedToHub, setSyncedToHub] = useState(false);
   const [, setTick] = useState(0);
 
   useEffect(() => {
@@ -39,6 +59,9 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
       setExpired(false);
       setNotFound(false);
 
+      const sealedToken = readSealedTokenFromLocation();
+
+      // 1. Check server cache / Firestore via REST
       try {
         const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}`);
         if (resp.status === 410) {
@@ -58,9 +81,39 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
           }
         }
       } catch {
-        // Fallback to Firestore
+        // Proceed to sealed-link or Firestore fallback
       }
 
+      // 2. Resolve self-contained signed link token across serverless cold starts
+      if (sealedToken) {
+        try {
+          const resolveResp = await fetch('/api/projects/resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: projectId, token: sealedToken }),
+          });
+          if (resolveResp.status === 410) {
+            if (active) {
+              setExpired(true);
+              setLoading(false);
+            }
+            return;
+          }
+          if (resolveResp.ok) {
+            const data = (await resolveResp.json()) as { project?: DisposableProject };
+            if (active && data.project) {
+              setProject(data.project);
+              setTab(data.project.html ? 'preview' : 'files');
+              setLoading(false);
+              return;
+            }
+          }
+        } catch {
+          // Proceed to Firestore fallback
+        }
+      }
+
+      // 3. Fallback directly to Firestore client SDK (public direct-link read)
       const fromDb = await getDisposableProjectDoc(projectId);
       if (!active) return;
       if (fromDb?.expired) {
@@ -79,12 +132,36 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
     };
   }, [projectId]);
 
+  // If the viewer is signed in and opened a sealed stateless link, sync it into their Firestore Hub once
+  useEffect(() => {
+    if (!user || !project || syncedToHub) return;
+    if (Date.parse(project.expiresAt) <= Date.now()) return;
+    let cancelled = false;
+    const syncToHub = async () => {
+      try {
+        const existing = await getDisposableProjectDoc(project.id);
+        if (existing?.project || cancelled) {
+          if (!cancelled) setSyncedToHub(true);
+          return;
+        }
+        await saveDisposableProjectDoc(user.uid, project);
+        if (!cancelled) setSyncedToHub(true);
+      } catch {
+        // Non-fatal: link still renders even if Hub sync fails
+      }
+    };
+    void syncToHub();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, project, syncedToHub]);
+
   useEffect(() => {
     const id = window.setInterval(() => setTick((t) => t + 1), 30000);
     return () => window.clearInterval(id);
   }, []);
 
-  const shareUrl = `${window.location.origin}/p/${projectId}`;
+  const shareUrl = project?.url || window.location.href;
   const isNowExpired = project ? Date.parse(project.expiresAt) <= Date.now() : expired;
 
   const copyLink = () => {

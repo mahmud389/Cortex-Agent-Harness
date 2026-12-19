@@ -158,14 +158,15 @@ export function McpHubView({
     const data = (await resp.json()) as {
       ok?: boolean;
       error?: string;
-      persistence?: 'firestore' | 'in_memory_only';
+      persistence?: 'firestore' | 'firestore+stateless_link' | 'stateless_link' | 'in_memory_only';
       project?: DisposableProject;
     };
     if (!resp.ok || !data.project) {
       setNewProjMsg(data.error || 'Could not create project.');
       return;
     }
-    let persistedToFirestore = data.persistence === 'firestore';
+    let persistedToFirestore =
+      data.persistence === 'firestore' || data.persistence === 'firestore+stateless_link';
     if (user && !persistedToFirestore) {
       try {
         await saveDisposableProjectDoc(user.uid, data.project);

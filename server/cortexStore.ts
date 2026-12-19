@@ -36,7 +36,13 @@ const customMcpsMap = new Map<string, StoredCustomMcp>();
 const projectsMap = new Map<string, StoredDisposableProject>();
 
 export function clampTtlMinutes(raw: unknown): number {
-  const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : DEFAULT_TTL_MINUTES;
+  const coerced =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim().length > 0
+        ? Number(raw.trim())
+        : NaN;
+  const n = Number.isFinite(coerced) ? Math.round(coerced) : DEFAULT_TTL_MINUTES;
   return Math.max(MIN_TTL_MINUTES, Math.min(MAX_TTL_MINUTES, n));
 }
 
@@ -140,18 +146,29 @@ export function createDisposableProject(input: {
   const expiresAtMs = now + ttlMinutes * 60 * 1000;
   const slug = slugifyName(input.name);
   const id = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
-  const files = Array.isArray(input.files)
-    ? input.files
-        .filter((f) => typeof f?.path === 'string' && typeof f?.content === 'string')
-        .slice(0, 50)
-        .map((f) => ({ path: f.path.trim().slice(0, 200), content: f.content }))
-    : [];
+  const filesRaw = input.files as unknown;
+  let files: Array<{ path: string; content: string }> = [];
+  if (Array.isArray(filesRaw)) {
+    files = filesRaw
+      .filter((f) => typeof f?.path === 'string' && typeof f?.content === 'string')
+      .slice(0, 50)
+      .map((f) => ({ path: f.path.trim().slice(0, 200), content: f.content }));
+  } else if (filesRaw && typeof filesRaw === 'object') {
+    files = Object.entries(filesRaw as Record<string, unknown>)
+      .filter(([, content]) => typeof content === 'string')
+      .slice(0, 50)
+      .map(([p, content]) => ({ path: p.trim().slice(0, 200), content: content as string }));
+  }
 
   const indexFile = files.find((f) => /(^|\/)index\.html$/i.test(f.path));
   const rawHtml =
     typeof input.html === 'string' && input.html.trim().length > 0
       ? input.html
       : indexFile?.content || '';
+
+  if (files.length === 0 && rawHtml.trim().length > 0) {
+    files = [{ path: 'index.html', content: rawHtml }];
+  }
 
   const record: StoredDisposableProject = {
     id,

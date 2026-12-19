@@ -46,6 +46,11 @@ import {
   firestoreGetDisposableProject,
   firestoreListUserProjects,
 } from './server/firestoreRest.ts';
+import {
+  extractSealedTokenFromUrlOrValue,
+  sealDisposableProject,
+  unsealDisposableProject,
+} from './server/projectSeal.ts';
 
 dotenv.config();
 
@@ -483,9 +488,11 @@ app.post('/api/projects', async (req, res) => {
     }
   }
 
+  const sealed = sealDisposableProject(created);
+  const bareUrl = `${baseUrl}/p/${created.id}`;
   res.status(201).json({
     ok: true,
-    persistence,
+    persistence: persistence === 'firestore' ? 'firestore+stateless_link' : 'stateless_link',
     ...(persistenceError ? { persistence_error: persistenceError } : {}),
     project: {
       id: created.id,
@@ -496,7 +503,51 @@ app.post('/api/projects', async (req, res) => {
       ttlMinutes: created.ttlMinutes,
       createdAt: created.createdAt,
       expiresAt: created.expiresAt,
-      url: `${baseUrl}/p/${created.id}`,
+      url: `${bareUrl}#d=${sealed}`,
+      shortUrl: persistence === 'firestore' ? bareUrl : undefined,
+    },
+  });
+});
+
+app.post('/api/projects/resolve', (req, res) => {
+  const baseUrl = getRequestBaseUrl(req);
+  const body = (req.body || {}) as Record<string, unknown>;
+  const expectedId = typeof body['id'] === 'string' ? body['id'].trim() : undefined;
+  const token =
+    extractSealedTokenFromUrlOrValue(body['token']) ||
+    extractSealedTokenFromUrlOrValue(body['url']);
+  if (!token) {
+    res.status(400).json({ ok: false, error: 'Missing or invalid sealed project token.' });
+    return;
+  }
+  const unsealed = unsealDisposableProject(token, expectedId || undefined);
+  if (!unsealed.ok) {
+    res.status(400).json({ ok: false, error: unsealed.error });
+    return;
+  }
+  if (unsealed.expired) {
+    res.status(410).json({
+      ok: false,
+      expired: true,
+      error: 'This disposable project has expired and is no longer available.',
+    });
+    return;
+  }
+  const proj = unsealed.project;
+  upsertDisposableProject(proj);
+  res.json({
+    ok: true,
+    source: 'stateless_link',
+    project: {
+      id: proj.id,
+      name: proj.name,
+      description: proj.description,
+      html: proj.html,
+      files: proj.files,
+      ttlMinutes: proj.ttlMinutes,
+      createdAt: proj.createdAt,
+      expiresAt: proj.expiresAt,
+      url: `${baseUrl}/p/${proj.id}#d=${token}`,
     },
   });
 });
@@ -504,8 +555,9 @@ app.post('/api/projects', async (req, res) => {
 app.get('/api/projects/:id', async (req, res) => {
   const baseUrl = getRequestBaseUrl(req);
   const id = req.params.id.trim();
+  const queryToken = typeof req.query['d'] === 'string' ? req.query['d'] : null;
   let lookup = getDisposableProject(id);
-  let source: 'memory' | 'firestore' = 'memory';
+  let source: 'memory' | 'firestore' | 'stateless_link' = 'memory';
 
   if (!lookup.found && !lookup.expired && id) {
     const fsLookup = await firestoreGetDisposableProject(id);
@@ -520,6 +572,19 @@ app.get('/api/projects/:id', async (req, res) => {
     }
   }
 
+  if (!lookup.found && !lookup.expired && queryToken) {
+    const unsealed = unsealDisposableProject(queryToken, id || undefined);
+    if (unsealed.ok) {
+      if (unsealed.expired) {
+        res.status(410).json({ error: 'This disposable project has expired and been removed.', expired: true });
+        return;
+      }
+      upsertDisposableProject(unsealed.project);
+      lookup = { found: true, expired: false, project: unsealed.project };
+      source = 'stateless_link';
+    }
+  }
+
   if (lookup.expired) {
     res.status(410).json({ error: 'This disposable project has expired and been removed.', expired: true });
     return;
@@ -528,6 +593,7 @@ app.get('/api/projects/:id', async (req, res) => {
     res.status(404).json({ error: 'Disposable project not found or expired.', expired: false });
     return;
   }
+  const sealed = sealDisposableProject(lookup.project);
   res.json({
     source,
     project: {
@@ -539,7 +605,7 @@ app.get('/api/projects/:id', async (req, res) => {
       ttlMinutes: lookup.project.ttlMinutes,
       createdAt: lookup.project.createdAt,
       expiresAt: lookup.project.expiresAt,
-      url: `${baseUrl}/p/${lookup.project.id}`,
+      url: `${baseUrl}/p/${lookup.project.id}#d=${sealed}`,
     },
   });
 });

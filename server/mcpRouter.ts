@@ -38,6 +38,11 @@ import {
   firestoreListUserProjects,
   getFirestoreTargetInfo,
 } from './firestoreRest.ts';
+import {
+  extractSealedTokenFromUrlOrValue,
+  sealDisposableProject,
+  unsealDisposableProject,
+} from './projectSeal.ts';
 import { handlePlatformTool } from './platformHandlers.ts';
 import {
   buildGithubHeaders,
@@ -1518,10 +1523,15 @@ export async function executeMcpToolCall(
       }
       const description =
         typeof args['description'] === 'string' ? args['description'].trim() : '';
-      const html = typeof args['html'] === 'string' ? args['html'] : '';
-      const files = Array.isArray(args['files'])
-        ? (args['files'] as Array<{ path: string; content: string }>)
-        : [];
+      const html =
+        typeof args['html'] === 'string' && args['html'].trim().length > 0
+          ? args['html']
+          : typeof args['code'] === 'string' && args['code'].trim().length > 0
+            ? args['code']
+            : typeof args['content'] === 'string' && args['content'].trim().length > 0
+              ? args['content']
+              : '';
+      const files = args['files'] as Array<{ path: string; content: string }>;
       const ttlRaw =
         args['ttl_minutes'] ?? args['ttlMinutes'] ?? args['ttl'] ?? undefined;
       const created = createDisposableProject({
@@ -1533,9 +1543,18 @@ export async function executeMcpToolCall(
         files,
       });
 
-      let persistence: 'firestore' | 'in_memory_only' = 'in_memory_only';
+      const sealedToken = sealDisposableProject(created);
+      const base = resolveBaseUrl(ctx);
+      const bareUrl = `${base}/p/${created.id}`;
+      const shareUrl = `${bareUrl}#d=${sealedToken}`;
+      const apiUrl =
+        sealedToken.length <= 6000
+          ? `${base}/api/projects/${created.id}?d=${sealedToken}`
+          : `${base}/api/projects/${created.id}`;
+
+      let persistence: 'firestore+stateless_link' | 'stateless_link' = 'stateless_link';
       let persistenceNote =
-        'Stored in server memory only because this MCP call has no Firebase ID token (stateless ctx_pkce_* or Bearer tokens cannot write under owner-scoped firestore.rules). Call with a Firebase ID token or create from the signed-in Cortex web app for durable Firestore persistence.';
+        'Link contains a signed, compressed, encrypted snapshot that works across every serverless instance and cold start until expiration. Always share the FULL "url" (including #d=...). Sign into the Cortex web app while opening it to also save it to your Firestore Hub list.';
 
       if (ctx.firebaseUser?.uid && ctx.firebaseIdToken) {
         const fsRes = await firestoreCreateUserProject(
@@ -1544,15 +1563,14 @@ export async function executeMcpToolCall(
           ctx.firebaseIdToken,
         );
         if (fsRes.ok) {
-          persistence = 'firestore';
-          persistenceNote = 'Persisted to Firebase Firestore under your verified account UID.';
+          persistence = 'firestore+stateless_link';
+          persistenceNote =
+            'Persisted to Firebase Firestore under your verified account UID AND sealed into the shareable link.';
         } else {
-          persistenceNote = `Stored in memory only (Firestore write failed: ${fsRes.error || 'unknown error'}).`;
+          persistenceNote = `Sealed stateless link ready (Firestore write failed: ${fsRes.error || 'unknown error'}). Share the FULL "url" including #d=...`;
         }
       }
 
-      const base = resolveBaseUrl(ctx);
-      const projectUrl = `${base}/p/${created.id}`;
       return finish(
         true,
         {
@@ -1563,17 +1581,21 @@ export async function executeMcpToolCall(
           id: created.id,
           name: created.name,
           description: created.description,
-          url: projectUrl,
-          api_url: `${base}/api/projects/${created.id}`,
+          url: shareUrl,
+          share_url: shareUrl,
+          short_url: persistence === 'firestore+stateless_link' ? bareUrl : undefined,
+          api_url: apiUrl,
           ttl_minutes: created.ttlMinutes,
           created_at: created.createdAt,
           expires_at: created.expiresAt,
           files_count: created.files.length,
           persistence,
           persistence_note: persistenceNote,
+          share_instruction:
+            'Always provide the exact full "url" (including the #d=... fragment) to the user so it opens reliably for the full lifetime.',
         },
-        `Created project "${created.name}" (${persistence}) → ${projectUrl}`,
-        persistence === 'firestore' ? 'ok' : 'warning',
+        `Created project "${created.name}" (${persistence}) → ${bareUrl}`,
+        'ok',
       );
     }
 
@@ -1611,17 +1633,23 @@ export async function executeMcpToolCall(
 
       const list = Array.from(byId.values())
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .map((p) => ({
-          id: p.id,
-          name: p.name,
-          description: p.description,
-          url: `${base}/p/${p.id}`,
-          api_url: `${base}/api/projects/${p.id}`,
-          ttl_minutes: p.ttlMinutes,
-          created_at: p.createdAt,
-          expires_at: p.expiresAt,
-          files_count: p.files.length,
-        }));
+        .map((p) => {
+          const sealed = sealDisposableProject(p);
+          return {
+            id: p.id,
+            name: p.name,
+            description: p.description,
+            url: `${base}/p/${p.id}#d=${sealed}`,
+            api_url:
+              sealed.length <= 6000
+                ? `${base}/api/projects/${p.id}?d=${sealed}`
+                : `${base}/api/projects/${p.id}`,
+            ttl_minutes: p.ttlMinutes,
+            created_at: p.createdAt,
+            expires_at: p.expiresAt,
+            files_count: p.files.length,
+          };
+        });
       return finish(
         true,
         {
@@ -1647,18 +1675,26 @@ export async function executeMcpToolCall(
             : typeof args['app_id'] === 'string' && args['app_id'].trim()
               ? args['app_id'].trim()
               : '';
-      if (!id) {
+      const sealedToken =
+        extractSealedTokenFromUrlOrValue(args['token']) ||
+        extractSealedTokenFromUrlOrValue(args['url']) ||
+        extractSealedTokenFromUrlOrValue(args['share_url']) ||
+        null;
+
+      if (!id && !sealedToken) {
         return finish(
           false,
-          { ok: false, live: false, error: 'Provide "project_id" or "id".' },
+          { ok: false, live: false, error: 'Provide "project_id" (or "id") or a full project "url".' },
           `Invalid ${name} payload — missing project id`,
         );
       }
 
-      let found = getDisposableProject(id);
-      let source: 'memory' | 'firestore' = 'memory';
+      let found = id
+        ? getDisposableProject(id)
+        : { found: false, expired: false, project: null };
+      let source: 'memory' | 'firestore' | 'stateless_link' = 'memory';
 
-      if (!found.found && !found.expired) {
+      if (!found.found && !found.expired && id) {
         const fsLookup = await firestoreGetDisposableProject(id);
         if (fsLookup.expired) {
           return finish(
@@ -1672,6 +1708,23 @@ export async function executeMcpToolCall(
           upsertDisposableProject(fsLookup.project);
           found = { found: true, expired: false, project: fsLookup.project };
           source = 'firestore';
+        }
+      }
+
+      if (!found.found && !found.expired && sealedToken) {
+        const unsealed = unsealDisposableProject(sealedToken, id || undefined);
+        if (unsealed.ok) {
+          if (unsealed.expired) {
+            return finish(
+              false,
+              { ok: false, live: true, expired: true, id: unsealed.project.id, error: 'This project has expired.' },
+              `Project "${unsealed.project.id}" has expired`,
+              'warning',
+            );
+          }
+          upsertDisposableProject(unsealed.project);
+          found = { found: true, expired: false, project: unsealed.project };
+          source = 'stateless_link';
         }
       }
 
@@ -1694,6 +1747,7 @@ export async function executeMcpToolCall(
 
       const proj = found.project;
       const base = resolveBaseUrl(ctx);
+      const sealed = sealDisposableProject(proj);
       return finish(
         true,
         {
@@ -1703,8 +1757,11 @@ export async function executeMcpToolCall(
           id: proj.id,
           name: proj.name,
           description: proj.description,
-          url: `${base}/p/${proj.id}`,
-          api_url: `${base}/api/projects/${proj.id}`,
+          url: `${base}/p/${proj.id}#d=${sealed}`,
+          api_url:
+            sealed.length <= 6000
+              ? `${base}/api/projects/${proj.id}?d=${sealed}`
+              : `${base}/api/projects/${proj.id}`,
           ttl_minutes: proj.ttlMinutes,
           created_at: proj.createdAt,
           expires_at: proj.expiresAt,
@@ -1743,13 +1800,26 @@ export async function executeMcpToolCall(
         );
       }
 
-      // Warm cache from Firestore if this instance doesn't hold the project yet
+      // Warm cache from Firestore or sealed token if this instance doesn't hold the project yet
       let existing = getDisposableProject(id);
+      const sealedToken =
+        extractSealedTokenFromUrlOrValue(args['token']) ||
+        extractSealedTokenFromUrlOrValue(args['url']) ||
+        extractSealedTokenFromUrlOrValue(args['share_url']) ||
+        null;
+
       if (!existing.found && !existing.expired) {
         const fsLookup = await firestoreGetDisposableProject(id);
         if (fsLookup.found && fsLookup.project) {
           upsertDisposableProject(fsLookup.project);
           existing = { found: true, expired: false, project: fsLookup.project };
+        }
+      }
+      if (!existing.found && !existing.expired && sealedToken) {
+        const unsealed = unsealDisposableProject(sealedToken, id);
+        if (unsealed.ok && !unsealed.expired) {
+          upsertDisposableProject(unsealed.project);
+          existing = { found: true, expired: false, project: unsealed.project };
         }
       }
 
@@ -1778,6 +1848,8 @@ export async function executeMcpToolCall(
       }
 
       const base = resolveBaseUrl(ctx);
+      const sealedUpdated = sealDisposableProject(updated);
+      const updatedShareUrl = `${base}/p/${updated.id}#d=${sealedUpdated}`;
       return finish(
         true,
         {
@@ -1786,16 +1858,20 @@ export async function executeMcpToolCall(
           id: updated.id,
           name: updated.name,
           path: filePath,
-          url: `${base}/p/${updated.id}`,
-          api_url: `${base}/api/projects/${updated.id}`,
+          url: updatedShareUrl,
+          share_url: updatedShareUrl,
+          api_url:
+            sealedUpdated.length <= 6000
+              ? `${base}/api/projects/${updated.id}?d=${sealedUpdated}`
+              : `${base}/api/projects/${updated.id}`,
           files_count: updated.files.length,
-          persistence: 'in_memory_only',
+          persistence: 'stateless_link',
           firestore_immutable: true,
           persistence_note:
-            'Updated in server memory cache. firestore.rules enforces `allow update: if false` on disposableProjects, so create a new project version via create_project to persist modified files in Firestore.',
+            'Updated in memory and re-sealed into a fresh shareable link. Share the new FULL "url" (including #d=...) so recipients see the updated file across all serverless cold starts.',
         },
-        `Updated "${filePath}" on project "${updated.name}" (memory cache; Firestore docs are immutable)`,
-        'warning',
+        `Updated "${filePath}" on project "${updated.name}" (new sealed link issued)`,
+        'ok',
       );
     }
 

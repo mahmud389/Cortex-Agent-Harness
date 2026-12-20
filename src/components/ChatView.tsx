@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { CortexLogo } from './CortexLogo';
+import { AgentLifecycleCard, detectLifecycleEvent } from './AgentLifecycleCard';
 import type { AppView, ChatMessage } from '../types/cortex';
 import { callMcpTool } from '../lib/mcpClient';
 
@@ -373,19 +374,29 @@ export function ChatView({
                 <p className="text-sm text-black dark:text-[#ededed] leading-relaxed">
                   {m.content}
                 </p>
-                {m.toolResult && (
-                  <div className="mt-3 rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-3 overflow-x-auto">
-                    <div className="flex items-center justify-between text-[11px] font-mono mb-2">
-                      <span className="text-black dark:text-white">{m.toolResult.tool}</span>
-                      <span className="text-neutral-600 dark:text-neutral-400">
-                        {m.toolResult.ok ? 'OK' : 'ACTION REQUIRED'}
-                      </span>
+                {m.toolResult && (() => {
+                  const lifecycle = detectLifecycleEvent(m.toolResult.tool, m.toolResult.data);
+                  if (lifecycle) {
+                    return (
+                      <div className="mt-3">
+                        <AgentLifecycleCard event={lifecycle} />
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="mt-3 rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-3 overflow-x-auto">
+                      <div className="flex items-center justify-between text-[11px] font-mono mb-2">
+                        <span className="text-black dark:text-white">{m.toolResult.tool}</span>
+                        <span className="text-neutral-600 dark:text-neutral-400">
+                          {m.toolResult.ok ? 'OK' : 'ACTION REQUIRED'}
+                        </span>
+                      </div>
+                      <pre className="text-[11px] font-mono text-neutral-700 dark:text-neutral-300 leading-relaxed max-h-64 overflow-y-auto">
+                        {JSON.stringify(m.toolResult.data, null, 2)}
+                      </pre>
                     </div>
-                    <pre className="text-[11px] font-mono text-neutral-700 dark:text-neutral-300 leading-relaxed max-h-64 overflow-y-auto">
-                      {JSON.stringify(m.toolResult.data, null, 2)}
-                    </pre>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             ))}
           </div>

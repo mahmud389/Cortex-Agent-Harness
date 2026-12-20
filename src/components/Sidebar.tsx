@@ -18,11 +18,13 @@ import {
   Search,
   Server,
   ShieldCheck,
+  Sparkles,
   Sun,
   Terminal,
   X,
 } from 'lucide-react';
 import { CortexLogo } from './CortexLogo';
+import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n';
 import type { AppView } from '../types/cortex';
 
 interface SidebarProps {
@@ -43,37 +45,54 @@ interface SidebarProps {
 }
 
 const NAV_GROUPS: Array<{
-  title: string;
-  items: Array<{ id: AppView; label: string; icon: typeof Server }>;
+  titleKey: 'nav.group.workspace' | 'nav.group.engineering' | 'nav.group.system';
+  items: Array<{ id: AppView; labelKey:
+    | 'nav.overview'
+    | 'nav.playground'
+    | 'nav.studio'
+    | 'nav.hub'
+    | 'nav.terminal'
+    | 'nav.vm'
+    | 'nav.files'
+    | 'nav.browser'
+    | 'nav.agents'
+    | 'nav.intelligence'
+    | 'nav.security'
+    | 'nav.observability'
+    | 'nav.library'
+    | 'nav.explore'
+    | 'nav.oauth'
+    | 'nav.history'; icon: typeof Server }>;
 }> = [
   {
-    title: 'Workspace',
+    titleKey: 'nav.group.workspace',
     items: [
-      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'studio', label: 'Cortex Studio', icon: Code2 },
-      { id: 'hub', label: 'Projects & MCP Hub', icon: Server },
-      { id: 'terminal', label: 'Sandbox Studio', icon: Terminal },
-      { id: 'vm', label: 'VM Studio', icon: Monitor },
-      { id: 'files', label: 'Source Control', icon: FolderOpen },
-      { id: 'browser', label: 'Browser Lab', icon: Globe },
-      { id: 'agents', label: 'Agent Studio', icon: Bot },
+      { id: 'overview', labelKey: 'nav.overview', icon: LayoutDashboard },
+      { id: 'playground', labelKey: 'nav.playground', icon: Sparkles },
+      { id: 'studio', labelKey: 'nav.studio', icon: Code2 },
+      { id: 'hub', labelKey: 'nav.hub', icon: Server },
+      { id: 'terminal', labelKey: 'nav.terminal', icon: Terminal },
+      { id: 'vm', labelKey: 'nav.vm', icon: Monitor },
+      { id: 'files', labelKey: 'nav.files', icon: FolderOpen },
+      { id: 'browser', labelKey: 'nav.browser', icon: Globe },
+      { id: 'agents', labelKey: 'nav.agents', icon: Bot },
     ],
   },
   {
-    title: 'Engineering',
+    titleKey: 'nav.group.engineering',
     items: [
-      { id: 'intelligence', label: 'Project Intelligence', icon: Cpu },
-      { id: 'security', label: 'Security Center', icon: ShieldCheck },
-      { id: 'observability', label: 'Observability', icon: Activity },
-      { id: 'library', label: 'Brain & Library', icon: Layers },
+      { id: 'intelligence', labelKey: 'nav.intelligence', icon: Cpu },
+      { id: 'security', labelKey: 'nav.security', icon: ShieldCheck },
+      { id: 'observability', labelKey: 'nav.observability', icon: Activity },
+      { id: 'library', labelKey: 'nav.library', icon: Layers },
     ],
   },
   {
-    title: 'System',
+    titleKey: 'nav.group.system',
     items: [
-      { id: 'explore', label: 'Tool Registry', icon: Compass },
-      { id: 'oauth', label: 'MCP & OAuth', icon: KeyRound },
-      { id: 'history', label: 'Audit Logs', icon: History },
+      { id: 'explore', labelKey: 'nav.explore', icon: Compass },
+      { id: 'oauth', labelKey: 'nav.oauth', icon: KeyRound },
+      { id: 'history', labelKey: 'nav.history', icon: History },
     ],
   },
 ];
@@ -94,6 +113,7 @@ export function Sidebar({
   userEmail,
   userName,
 }: SidebarProps) {
+  const { lang, setLang, t } = useI18n();
   const handleSelect = (view: AppView) => {
     onSelectView(view);
     onCloseMobile();
@@ -154,7 +174,7 @@ export function Sidebar({
           className="w-full h-9 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-[13px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >
           <Plus size={15} strokeWidth={2.2} />
-          {(isMobileDrawer || !collapsed) && <span className="whitespace-nowrap">AI Workspace</span>}
+          {(isMobileDrawer || !collapsed) && <span className="whitespace-nowrap">{t('nav.newWorkspace')}</span>}
         </button>
       </div>
 
@@ -170,7 +190,7 @@ export function Sidebar({
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Filter navigation"
+              placeholder={t('nav.filterPlaceholder')}
               className="w-full h-8 pl-8 pr-9 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs text-black dark:text-[#ededed] placeholder:text-neutral-500 focus:outline-none focus:border-black dark:focus:border-neutral-500 transition-colors"
             />
             <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-neutral-500 pointer-events-none">
@@ -185,26 +205,27 @@ export function Sidebar({
         {NAV_GROUPS.map((group) => {
           const visible = searchQuery.trim()
             ? group.items.filter((i) =>
-                i.label.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+                t(i.labelKey).toLowerCase().includes(searchQuery.trim().toLowerCase()),
               )
             : group.items;
           if (visible.length === 0) return null;
           return (
-            <div key={group.title} className="space-y-0.5">
+            <div key={group.titleKey} className="space-y-0.5">
               {(isMobileDrawer || !collapsed) && (
-                <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-[0.08em] text-neutral-500">
-                  {group.title}
+                <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-[0.08em] text-neutral-500">
+                  {t(group.titleKey)}
                 </div>
               )}
               {visible.map((item) => {
                 const Icon = item.icon;
                 const active = activeView === item.id;
+                const label = t(item.labelKey);
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => handleSelect(item.id)}
-                    title={item.label}
+                    title={label}
                     className={`w-full h-8 px-2.5 rounded-md flex items-center gap-2.5 text-[12.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-neutral-200/80 dark:bg-neutral-900 text-black dark:text-white'
@@ -212,7 +233,7 @@ export function Sidebar({
                     }`}
                   >
                     <Icon size={14} className="shrink-0" />
-                    {(isMobileDrawer || !collapsed) && <span className="truncate">{item.label}</span>}
+                    {(isMobileDrawer || !collapsed) && <span className="truncate">{label}</span>}
                   </button>
                 );
               })}
@@ -220,6 +241,29 @@ export function Sidebar({
           );
         })}
       </nav>
+
+      {/* Language Switcher Row */}
+      {(isMobileDrawer || !collapsed) && (
+        <div className="px-3 py-2 border-t border-neutral-200/80 dark:border-neutral-900 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-neutral-500">{t('nav.language')}</span>
+          <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 p-0.5 bg-white dark:bg-black">
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.code}
+                type="button"
+                onClick={() => setLang(opt.code)}
+                className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  lang === opt.code
+                    ? 'bg-black text-white dark:bg-white dark:text-black'
+                    : 'text-neutral-500 hover:text-black dark:hover:text-white'
+                }`}
+              >
+                {opt.code === 'en' ? 'EN' : opt.code === 'bn' ? 'বাংলা' : 'ES'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Footer User Row */}
       <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2">

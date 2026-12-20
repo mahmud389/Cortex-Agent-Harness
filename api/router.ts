@@ -80,6 +80,8 @@ import { handleSandboxRoute } from '../server/sandboxRoutes.ts';
 import { handleInstaboxRoute } from '../server/instaboxRoutes.ts';
 import { handleStudioRoute } from '../server/studioRoutes.ts';
 import { hydrateInstaboxSecretFromFirestore } from '../server/instaboxClient.ts';
+import { runAiPlaygroundStream, validateAiProviderKey } from '../server/aiPlaygroundRoutes.ts';
+import { verifyPersonalBearerToken, verifyPkceAccessToken } from '../server/oauthHelpers.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -1262,6 +1264,71 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         sendJson(res, st.status, st.data ?? {});
         return;
       }
+    }
+
+    if (pathname === '/api/ai/validate' && method === 'POST') {
+      const authHeader = req.headers.authorization;
+      const pkceClaims = verifyPkceAccessToken(authHeader);
+      const firebaseUser = pkceClaims ? null : await verifyFirebaseBearerToken(authHeader);
+      const bearerMeta = pkceClaims || firebaseUser ? null : verifyPersonalBearerToken(authHeader);
+      if (!firebaseUser && !pkceClaims && !bearerMeta) {
+        sendJson(res, 401, { ok: false, error: 'Sign in first to validate AI provider keys.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await validateAiProviderKey(body);
+      sendJson(res, result.status, result.data);
+      return;
+    }
+
+    if (pathname === '/api/ai/chat' && method === 'POST') {
+      const authHeader = req.headers.authorization;
+      const pkceClaims = verifyPkceAccessToken(authHeader);
+      const firebaseUser = pkceClaims ? null : await verifyFirebaseBearerToken(authHeader);
+      const bearerMeta = pkceClaims || firebaseUser ? null : verifyPersonalBearerToken(authHeader);
+      if (!firebaseUser && !pkceClaims && !bearerMeta) {
+        sendJson(res, 401, { ok: false, error: 'Sign in first to use Cortex AI Playground.' });
+        return;
+      }
+      const rawFbToken =
+        firebaseUser && authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() || null : null;
+      if (firebaseUser?.uid && rawFbToken) {
+        await hydrateInstaboxSecretFromFirestore(firebaseUser.uid, rawFbToken);
+      }
+      const resolvedUser =
+        firebaseUser ??
+        (pkceClaims?.uid
+          ? { uid: pkceClaims.uid, email: pkceClaims.email, name: null, emailVerified: true }
+          : bearerMeta?.ownerUid
+            ? { uid: bearerMeta.ownerUid, email: bearerMeta.ownerEmail ?? null, name: null, emailVerified: true }
+            : null);
+      const body = await readJsonBody(req);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      await runAiPlaygroundStream({
+        body,
+        mcpCtx: {
+          source: 'ai-playground',
+          firebaseUser: resolvedUser,
+          bearerTokenLabel: bearerMeta?.label ?? null,
+          pkceClaims,
+          cookieSessionId: cookies[SESSION_COOKIE_NAME] ?? null,
+          baseUrl,
+          firebaseIdToken: rawFbToken,
+          googleAccessToken:
+            typeof req.headers['x-google-access-token'] === 'string'
+              ? req.headers['x-google-access-token'].trim() || null
+              : null,
+        },
+        emit: (event) => {
+          if (!res.writableEnded) {
+            res.write(`${JSON.stringify(event)}\n`);
+          }
+        },
+      });
+      if (!res.writableEnded) res.end();
+      return;
     }
 
     sendJson(res, 404, { error: `Unknown route: ${method} ${pathname}` });

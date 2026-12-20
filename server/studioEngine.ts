@@ -478,6 +478,33 @@ if __name__ == "__main__":
 // GROUP A: WORKSPACE TOOLS
 // =====================================================================
 
+const UPDATE_SHARED_ACTIVE_SNIPPET = `
+try {
+  const __rtActive = "/data/cortex-runtime/sessions/active-workspace.json";
+  fs.mkdirSync("/data/cortex-runtime/sessions", { recursive: true });
+  let __m = {};
+  try { __m = JSON.parse(fs.readFileSync(path.join(payload.projectRoot, ".cortex-meta.json"), "utf8")); } catch {}
+  const __nowIso = new Date().toISOString();
+  fs.writeFileSync(__rtActive, JSON.stringify({
+    workspaceId: payload.workspaceId,
+    name: __m.name || payload.name || payload.workspaceId,
+    userSlug: __m.ownerSlug || payload.userSlug || null,
+    projectRoot: payload.projectRoot,
+    activeFile: __m.activeFile || payload.relativePath || null,
+    updatedAt: __nowIso
+  }, null, 2), "utf8");
+  const __metaRoot = payload.metadataRoot || path.join(path.dirname(path.dirname(payload.projectRoot)), "metadata");
+  fs.mkdirSync(__metaRoot, { recursive: true });
+  fs.writeFileSync(path.join(__metaRoot, "active.json"), JSON.stringify({ activeWorkspaceId: payload.workspaceId, updatedAt: __nowIso }, null, 2), "utf8");
+} catch {}
+try {
+  const __resolver = "/data/cortex-studio/application/resolve-active-workspace.js";
+  if (fs.existsSync(__resolver)) {
+    require("child_process").execFileSync("node", [__resolver, payload.workspaceId], { timeout: 3000, stdio: "ignore" });
+  }
+} catch {}
+`;
+
 export async function studioWorkspaceCreate(
   ctx: StudioCallContext,
   input: { workspaceId?: string; name?: string; template?: string },
@@ -536,6 +563,7 @@ const meta = {
 };
 fs.writeFileSync(path.join(payload.projectRoot, ".cortex-meta.json"), JSON.stringify(meta, null, 2), "utf8");
 fs.writeFileSync(path.join(payload.metadataRoot, "active.json"), JSON.stringify({ activeWorkspaceId: payload.workspaceId, updatedAt: now }, null, 2), "utf8");
+${UPDATE_SHARED_ACTIVE_SNIPPET}
 let gitInitialized = false;
 try {
   execSync("git init -b main && git config user.name " + JSON.stringify(payload.gitName) + " && git config user.email " + JSON.stringify(payload.gitEmail), { cwd: payload.projectRoot, stdio: "ignore" });
@@ -664,6 +692,7 @@ meta.lastOpenedAt = now;
 fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
 fs.mkdirSync(payload.metadataRoot, { recursive: true });
 fs.writeFileSync(path.join(payload.metadataRoot, "active.json"), JSON.stringify({ activeWorkspaceId: payload.workspaceId, updatedAt: now }, null, 2), "utf8");
+${UPDATE_SHARED_ACTIVE_SNIPPET}
 const files = [];
 const walk = (dir, relBase) => {
   for (const item of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -671,19 +700,19 @@ const walk = (dir, relBase) => {
     const rel = relBase ? relBase + "/" + item.name : item.name;
     const full = path.join(dir, item.name);
     if (item.isDirectory()) {
-      files.push({ path: rel, type: "directory", size: 0 });
+      files.push({ path: rel, name: item.name, type: "directory", size: 0 });
       walk(full, rel);
     } else if (item.isFile()) {
       let size = 0;
       try { size = fs.statSync(full).size; } catch {}
-      files.push({ path: rel, type: "file", size });
+      files.push({ path: rel, name: item.name, type: "file", size });
     }
   }
 };
 walk(payload.projectRoot, "");
 return { ok: true, workspace: meta, projectRoot: payload.projectRoot, files };
 `,
-    { ...roots, workspaceId, projectRoot },
+    { ...roots, workspaceId, projectRoot, userSlug: ctx.identity.userSlug },
   );
 
   if (!vmRes.ok) {
@@ -909,6 +938,7 @@ try {
   meta.updatedAt = new Date().toISOString();
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
 } catch {}
+${UPDATE_SHARED_ACTIVE_SNIPPET}
 return { ok: true, workspaceId: payload.workspaceId, path: payload.relativePath, sha256: newSha, sizeBytes: buf.length, writtenAt: new Date().toISOString() };
 `,
     {
@@ -969,6 +999,7 @@ if (payload.kind === "directory") {
 fs.mkdirSync(path.dirname(payload.fullPath), { recursive: true });
 const buf = Buffer.from(payload.contentB64, "base64");
 fs.writeFileSync(payload.fullPath, buf, { flag: "wx" });
+${UPDATE_SHARED_ACTIVE_SNIPPET}
 return { ok: true, workspaceId: payload.workspaceId, path: payload.relativePath, type: "file", sha256: crypto.createHash("sha256").update(buf).digest("hex"), sizeBytes: buf.length };
 `,
     {
@@ -1022,6 +1053,7 @@ try {
   meta.updatedAt = new Date().toISOString();
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
 } catch {}
+${UPDATE_SHARED_ACTIVE_SNIPPET}
 return { ok: true, workspaceId: payload.workspaceId, deletedPath: payload.relativePath };
 `,
     { ...resolved, workspaceId: input.workspaceId },
@@ -1077,6 +1109,7 @@ try {
   meta.updatedAt = new Date().toISOString();
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
 } catch {}
+${UPDATE_SHARED_ACTIVE_SNIPPET}
 return { ok: true, workspaceId: payload.workspaceId, fromPath: payload.fromRel, toPath: payload.toRel };
 `,
     {
@@ -1271,6 +1304,7 @@ meta.openTabs = tabs;
 meta.activeFile = payload.relativePath;
 meta.updatedAt = new Date().toISOString();
 fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+${UPDATE_SHARED_ACTIVE_SNIPPET}
 return { ok: true, workspaceId: payload.workspaceId, activeFile: payload.relativePath, openTabs: tabs, content, sha256, lineCount: content.split("\\n").length };
 `,
     { ...resolved, workspaceId: input.workspaceId },
@@ -1378,6 +1412,7 @@ export async function studioEditorApplyEdit(
     ctx,
     `
 const fs = require("fs");
+const path = require("path");
 const crypto = require("crypto");
 if (!fs.existsSync(payload.fullPath)) return { ok: false, error: "File not found: " + payload.relativePath };
 const oldBuf = fs.readFileSync(payload.fullPath);
@@ -1408,6 +1443,13 @@ const tmp = payload.fullPath + ".cortex-tmp-" + process.pid;
 fs.writeFileSync(tmp, newBuf);
 fs.renameSync(tmp, payload.fullPath);
 const newSha = crypto.createHash("sha256").update(newBuf).digest("hex");
+try {
+  const metaPath = path.join(payload.projectRoot, ".cortex-meta.json");
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  meta.updatedAt = new Date().toISOString();
+  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+} catch {}
+${UPDATE_SHARED_ACTIVE_SNIPPET}
 return { ok: true, workspaceId: payload.workspaceId, path: payload.relativePath, previousSha256: oldSha, sha256: newSha, lineCount: text.split("\\n").length, sizeBytes: newBuf.length };
 `,
     {
@@ -3397,13 +3439,20 @@ export async function studioIdeControl(
       : `if [ ! -x /data/cortex-studio/server/current/bin/openvscode-server ]; then echo '{"ok":false,"error":"Cortex Studio IDE server is not installed yet. Run Install IDE Runtime first."}'; exit 1; fi
 PID_FILE="/data/cortex-runtime/processes/cortex-studio-ide.pid"
 TOKEN_FILE="/data/cortex-runtime/sessions/ide-connection.token"
-if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-  echo '{"ok":true,"running":true,"alreadyRunning":true}'
+TARGET_FOLDER="/data/cortex-workspaces"
+if [ -f /data/cortex-studio/application/resolve-active-workspace.js ]; then
+  TARGET_FOLDER="$(node /data/cortex-studio/application/resolve-active-workspace.js 2>/dev/null || echo /data/cortex-workspaces)"
+fi
+SERVER_COUNT="$(pgrep -fc '/data/cortex-studio/server/.*/out/server-main.js' 2>/dev/null || echo 0)"
+if [ "$SERVER_COUNT" -eq 1 ] && [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+  echo "{\\"ok\\":true,\\"running\\":true,\\"alreadyRunning\\":true,\\"activeFolder\\":\\"$TARGET_FOLDER\\"}"
 else
-  nohup /data/cortex-studio/server/current/bin/openvscode-server --host 127.0.0.1 --port 31337 --connection-token-file "$TOKEN_FILE" --extensions-dir /data/cortex-studio/extensions --user-data-dir /data/cortex-studio/configuration/user-data --server-data-dir /data/cortex-studio/configuration/server-data --default-folder /data/cortex-workspaces --disable-telemetry > /data/cortex-studio/logs/ide-server.log 2>&1 &
+  pkill -f '/data/cortex-studio/server/.*/out/server-main.js' 2>/dev/null || true
+  sleep 1
+  nohup /data/cortex-studio/server/current/bin/openvscode-server --host 127.0.0.1 --port 31337 --connection-token-file "$TOKEN_FILE" --extensions-dir /data/cortex-studio/extensions --user-data-dir /data/cortex-studio/configuration/user-data --server-data-dir /data/cortex-studio/configuration/server-data --default-folder "$TARGET_FOLDER" --disable-telemetry > /data/cortex-studio/logs/ide-server.log 2>&1 &
   echo $! > "$PID_FILE"
   sleep 2
-  echo '{"ok":true,"running":true,"port":31337,"host":"127.0.0.1"}'
+  echo "{\\"ok\\":true,\\"running\\":true,\\"port\\":31337,\\"host\\":\\"127.0.0.1\\",\\"activeFolder\\":\\"$TARGET_FOLDER\\"}"
 fi`;
 
   const res = await gate.provider.exec(
@@ -3421,7 +3470,11 @@ fi`;
   });
 }
 
-export async function studioIdeLaunchDesktop(ctx: StudioCallContext, workspaceId?: string): Promise<StudioResult> {
+export async function studioIdeLaunchDesktop(
+  ctx: StudioCallContext,
+  workspaceId?: string,
+  reopen = false,
+): Promise<StudioResult> {
   const gate = checkGate(ctx, 'studio_ide_launch_desktop', 'heavy');
   if (!gate.ok) return gate.result;
 
@@ -3434,25 +3487,35 @@ export async function studioIdeLaunchDesktop(ctx: StudioCallContext, workspaceId
     await controlInstaboxDesktop(ctx.machineId, 'start', ctx.identity.uid, { width: 1280, height: 800 });
   }
 
-  // Ensure OpenVSCode Server + desktop shortcut + GUI launcher are present and launch window on X11 display
+  // Ensure OpenVSCode Server + latest smart resolver/launcher + desktop shortcut are synced on the VM
   const installerScript = getInstallerScriptText();
-  const wsArg = workspaceId ? workspaceId.replace(/[^a-zA-Z0-9_-]/g, '') : '';
+  const wsArg = workspaceId ? workspaceId.replace(/[^a-zA-Z0-9._-]/g, '') : '';
+  const reopenFlag = reopen ? '--reopen' : '';
+
+  // Extract fresh resolve-active-workspace.js & launch-cortex-studio-gui.sh directly from installer script so upgrades apply instantaneously even when OpenVSCode Server is already installed
   const launchCmd = [
-    `if [ ! -x /data/cortex-studio/server/current/bin/openvscode-server ] || [ ! -x /data/cortex-studio/application/launch-cortex-studio-gui.sh ]; then`,
+    `if [ ! -x /data/cortex-studio/server/current/bin/openvscode-server ]; then`,
     `  mkdir -p /data/cortex-studio/application`,
     `  printf '%s' '${b64(installerScript)}' | base64 -d > /data/cortex-studio/application/install-cortex-studio.sh`,
     `  chmod 700 /data/cortex-studio/application/install-cortex-studio.sh`,
     `  bash /data/cortex-studio/application/install-cortex-studio.sh`,
+    `else`,
+    `  if ! grep -q "resolve-active-workspace.js" /data/cortex-studio/application/launch-cortex-studio-gui.sh 2>/dev/null || [ ! -f /data/cortex-studio/application/resolve-active-workspace.js ]; then`,
+    `    mkdir -p /data/cortex-studio/application`,
+    `    printf '%s' '${b64(installerScript)}' | base64 -d > /data/cortex-studio/application/install-cortex-studio.sh`,
+    `    chmod 700 /data/cortex-studio/application/install-cortex-studio.sh`,
+    `    bash /data/cortex-studio/application/install-cortex-studio.sh`,
+    `  fi`,
     `fi`,
-    `if ! pgrep -f 'user-data-dir=/data/cortex-studio/configuration/gui-profile' >/dev/null 2>&1; then`,
-    `  bash /data/cortex-studio/application/launch-cortex-studio-gui.sh "${wsArg}"`,
-    `  sleep 2`,
-    `fi`,
+    `LAUNCH_OUT="$(bash /data/cortex-studio/application/launch-cortex-studio-gui.sh ${reopenFlag} ${wsArg ? `"${wsArg}"` : ''} 2>&1 || true)"`,
+    `echo "$LAUNCH_OUT"`,
+    `sleep 2`,
+    `ACTIVE_FOLDER="$(cat /data/cortex-runtime/sessions/ide-opened-folder.txt 2>/dev/null || node /data/cortex-studio/application/resolve-active-workspace.js 2>/dev/null || echo '')"`,
     `DISP=$([ -S /tmp/.X11-unix/X1 ] && echo ':1' || echo ':0')`,
     `GUI_UP=false; pgrep -f 'user-data-dir=/data/cortex-studio/configuration/gui-profile' >/dev/null 2>&1 && GUI_UP=true`,
     `SHORTCUT=false; [ -f '/data/home/Desktop/Cortex Studio.desktop' ] && SHORTCUT=true`,
     `WIN=$(DISPLAY="$DISP" xdotool search --onlyvisible --name "Cortex Studio|OpenVSCode|Chromium" getwindowname 2>/dev/null | tr '\\n' '|' || true)`,
-    `echo "CORTEX_GUI_LAUNCH: {\\"ok\\":true,\\"guiRunning\\":$GUI_UP,\\"desktopShortcut\\":$SHORTCUT,\\"display\\":\\"$DISP\\",\\"windows\\":\\"$WIN\\"}"`,
+    `echo "CORTEX_GUI_LAUNCH: {\\"ok\\":true,\\"guiRunning\\":$GUI_UP,\\"desktopShortcut\\":$SHORTCUT,\\"display\\":\\"$DISP\\",\\"activeFolder\\":\\"$ACTIVE_FOLDER\\",\\"windows\\":\\"$WIN\\"}"`,
   ].join('\n');
 
   const execRes = await gate.provider.exec(
@@ -3482,10 +3545,19 @@ export async function studioIdeLaunchDesktop(ctx: StudioCallContext, workspaceId
     }
   }
 
-  return okResult(ctx.identity, 'studio_ide_launch_desktop', 'Launched Cortex Studio IDE inside VM desktop', {
-    ok: true,
-    machineId: execRes.machineId,
-    desktopShortcut: '/data/home/Desktop/Cortex Studio.desktop',
-    ...launchInfo,
-  });
+  const openedFolder = typeof launchInfo['activeFolder'] === 'string' && launchInfo['activeFolder']
+    ? launchInfo['activeFolder']
+    : 'latest workspace';
+
+  return okResult(
+    ctx.identity,
+    'studio_ide_launch_desktop',
+    `Opened Cortex Studio IDE on VM Desktop (${openedFolder})`,
+    {
+      ok: true,
+      machineId: execRes.machineId,
+      desktopShortcut: '/data/home/Desktop/Cortex Studio.desktop',
+      ...launchInfo,
+    },
+  );
 }

@@ -20,6 +20,10 @@ import { InstaboxVmView } from './components/InstaboxVmView';
 import { SecurityCenterView } from './components/SecurityCenterView';
 import { ObservabilityView } from './components/ObservabilityView';
 import { CortexStudioView } from './components/CortexStudioView';
+import { AiPlaygroundView } from './components/AiPlaygroundView';
+import { SkeletonShell } from './components/SkeletonShell';
+import { MobileLiquidDock } from './components/MobileLiquidDock';
+import { I18nProvider, LANGUAGE_OPTIONS, useI18n } from './lib/i18n';
 import { useFirebaseAuth } from './context/FirebaseContext';
 import { callMcpRpc, callMcpTool } from './lib/mcpClient';
 import {
@@ -75,7 +79,8 @@ function loadLocal<T>(key: string, fallback: T): T {
   }
 }
 
-export default function App() {
+function AppInner() {
+  const { lang, setLang, t } = useI18n();
   const {
     user,
     authReady,
@@ -413,24 +418,9 @@ export default function App() {
     );
   }
 
-  // Prevent flash of landing or workspace before Firebase auth resolves
+  // Render structured shimmer skeleton shell before Firebase auth resolves
   if (!authReady) {
-    return (
-      <div className="min-h-screen w-screen vercel-grid-bg bg-white dark:bg-black flex items-center justify-center p-6">
-        <div className="flex flex-col items-center gap-5">
-          <CortexLogo size="xl" animated pulse showText={false} />
-          <div className="flex flex-col items-center gap-2">
-            <span className="text-sm font-semibold tracking-[-0.02em] text-black dark:text-white">
-              Cortex
-            </span>
-            <div className="w-36 h-[2px] rounded-full bg-neutral-200 dark:bg-neutral-800 cortex-splash-progress" />
-            <p className="text-[11px] font-mono text-neutral-500 mt-0.5">
-              Initializing workspace...
-            </p>
-          </div>
-        </div>
-      </div>
-    );
+    return <SkeletonShell />;
   }
 
   // Unsigned users ONLY see the public Landing Page
@@ -467,8 +457,7 @@ export default function App() {
         activeView={activeView}
         onSelectView={selectView}
         onNewChat={() => {
-          setMessages([]);
-          setActiveView('chat');
+          setActiveView('playground');
         }}
         onSignOut={() => {
           void signOutUser();
@@ -487,12 +476,12 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        {/* Mobile Header Bar with Minimizable Menu Toggle */}
-        <div className="md:hidden h-12 px-4 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between shrink-0">
+        {/* Compact Mobile Header Bar (<= 48px to keep total sticky chrome <= 15%) */}
+        <div className="md:hidden h-11 px-3 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa]/90 dark:bg-[#0a0a0a]/90 backdrop-blur-md flex items-center justify-between shrink-0 z-30">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
-            className="p-1.5 -ml-1.5 rounded-md text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-900 cursor-pointer"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-md text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-900 cursor-pointer"
             aria-label="Open navigation menu"
           >
             <Menu size={18} />
@@ -500,19 +489,31 @@ export default function App() {
           <CortexLogo size="sm" />
           <button
             type="button"
-            onClick={() => setActiveView('oauth')}
-            className="text-[11px] font-mono text-black dark:text-white underline underline-offset-4 cursor-pointer"
+            onClick={() => {
+              const order = LANGUAGE_OPTIONS.map((l) => l.code);
+              const next = order[(order.indexOf(lang) + 1) % order.length];
+              setLang(next);
+            }}
+            className="h-7 px-2 rounded-md border border-neutral-200 dark:border-neutral-800 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer whitespace-nowrap"
+            aria-label={t('nav.language')}
           >
-            OAuth
+            {lang === 'en' ? 'EN' : lang === 'bn' ? 'বাংলা' : 'ES'}
           </button>
         </div>
 
-        <div className="flex-1 flex min-h-0 overflow-hidden">
+        <div className="flex-1 flex min-h-0 overflow-hidden pb-16 md:pb-0">
 
       {activeView === 'overview' && (
         <OverviewDashboard
           onNavigate={selectView}
           getFreshIdToken={getFreshIdToken}
+        />
+      )}
+
+      {activeView === 'playground' && (
+        <AiPlaygroundView
+          getFreshIdToken={getFreshIdToken}
+          totalTools={tools.length}
         />
       )}
 
@@ -643,6 +644,20 @@ export default function App() {
       )}
         </div>
       </div>
+
+      <MobileLiquidDock
+        activeView={activeView}
+        onSelectView={selectView}
+        onOpenMenu={() => setMobileMenuOpen(true)}
+      />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <I18nProvider>
+      <AppInner />
+    </I18nProvider>
   );
 }

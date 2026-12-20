@@ -1,4 +1,5 @@
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AgentLifecycleCard, detectLifecycleEvent } from './AgentLifecycleCard';
 import type { ActivityEvent, EnvReadinessVar, VercelConnectionStatus } from '../types/cortex';
 
 interface HistoryViewProps {
@@ -70,32 +71,49 @@ export function HistoryView({ events, envVars, vercel, onRefresh }: HistoryViewP
                 No MCP tool executions recorded yet.
               </div>
             ) : (
-              events.map((evt) => (
-                <div key={evt.id} className="px-4 py-3 flex items-start justify-between gap-4">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <div className="mt-0.5 shrink-0">
-                      {evt.status === 'ok' ? (
-                        <CheckCircle2 size={15} className="text-black dark:text-white" />
-                      ) : evt.status === 'warning' ? (
-                        <ShieldAlert size={15} className="text-neutral-500 dark:text-neutral-400" />
-                      ) : (
-                        <AlertCircle size={15} className="text-neutral-600 dark:text-neutral-300" />
-                      )}
+              events.map((evt) => {
+                const lifecycle = detectLifecycleEvent(evt.tool, {
+                  event: evt.tool,
+                  summary: evt.summary,
+                  durationMs: evt.durationMs,
+                  source: evt.source,
+                  status: evt.status,
+                  timestamp: evt.timestamp,
+                });
+                if (lifecycle) {
+                  return (
+                    <div key={evt.id} className="p-3">
+                      <AgentLifecycleCard event={lifecycle} />
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-black dark:text-[#ededed]">
-                        {evt.summary}
+                  );
+                }
+                return (
+                  <div key={evt.id} className="px-4 py-3 flex items-start justify-between gap-4">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="mt-0.5 shrink-0">
+                        {evt.status === 'ok' ? (
+                          <CheckCircle2 size={15} className="text-black dark:text-white" />
+                        ) : evt.status === 'warning' ? (
+                          <ShieldAlert size={15} className="text-neutral-500 dark:text-neutral-400" />
+                        ) : (
+                          <AlertCircle size={15} className="text-neutral-600 dark:text-neutral-300" />
+                        )}
                       </div>
-                      <div className="text-[11px] font-mono text-neutral-500 mt-0.5">
-                        {evt.source} · {evt.tool} · {evt.durationMs}ms
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-black dark:text-[#ededed]">
+                          {evt.summary}
+                        </div>
+                        <div className="text-[11px] font-mono text-neutral-500 mt-0.5">
+                          {evt.source} · {evt.tool} · {evt.durationMs}ms
+                        </div>
                       </div>
+                    </div>
+                    <div className="text-[10.5px] font-mono text-neutral-500 shrink-0 tabular-nums">
+                      {new Date(evt.timestamp).toLocaleTimeString()}
                     </div>
                   </div>
-                  <div className="text-[10.5px] font-mono text-neutral-500 shrink-0 tabular-nums">
-                    {new Date(evt.timestamp).toLocaleTimeString()}
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </section>

@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { AppView } from '../types/cortex';
+import { CardGridSkeleton } from './SkeletonShell';
 
 interface OverviewData {
   version: string;
@@ -127,6 +128,9 @@ export function OverviewDashboard({ onNavigate, getFreshIdToken }: OverviewDashb
         )}
 
         {/* Primary Real Metrics */}
+        {loading && !data ? (
+          <CardGridSkeleton count={4} />
+        ) : (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <button
             type="button"
@@ -202,6 +206,7 @@ export function OverviewDashboard({ onNavigate, getFreshIdToken }: OverviewDashb
             </div>
           </button>
         </section>
+        )}
 
         {/* System Status & Quick Launch */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">

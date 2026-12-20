@@ -35,15 +35,21 @@
   }
 
   html {
-    font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-family: 'Inter', 'Hind Siliguri', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     scroll-behavior: smooth;
-    font-feature-settings: "rlig" 1, "calt" 1;
+    font-feature-settings: "cv02" 1, "cv03" 1, "cv04" 1, "cv11" 1;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
-  code, pre, .font-mono {
-    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  html[lang="bn"] {
+    font-family: 'Hind Siliguri', 'Inter', 'Roboto', system-ui, sans-serif;
+    letter-spacing: 0.005em;
+    line-height: 1.62;
+  }
+
+  code, pre, kbd, samp, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   body {
@@ -227,3 +233,128 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(115, 115, 115, 0.45);
 }
+
+/* Smooth Shimmer Skeletons */
+.cortex-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(115, 115, 115, 0.12);
+}
+
+.dark .cortex-shimmer {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.cortex-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  animation: cortex-shimmer-wave 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.dark .cortex-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.12) 50%,
+    transparent 100%
+  );
+}
+
+@keyframes cortex-shimmer-wave {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* Liquid Glass Floating Mobile Dock */
+.liquid-glass-dock {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  box-shadow:
+    0 12px 32px -12px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.dark .liquid-glass-dock {
+  background: rgba(14, 14, 16, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 16px 40px -12px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Agent Lifecycle Celebration Animations */
+.cortex-card-enter {
+  animation: cortex-pop-in 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes cortex-pop-in {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.cortex-confetti-piece {
+  position: absolute;
+  top: -8px;
+  width: 6px;
+  height: 10px;
+  border-radius: 2px;
+  pointer-events: none;
+  animation: cortex-confetti-fall 2.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+}
+
+@keyframes cortex-confetti-fall {
+  0% {
+    transform: translateY(0) rotate(0deg) scale(1);
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(180px) rotate(520deg) scale(0.6);
+    opacity: 0;
+  }
+}
+
+.cortex-tool-shimmer-border {
+  position: relative;
+  overflow: hidden;
+}
+
+.cortex-tool-shimmer-border::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, currentColor, transparent);
+  animation: cortex-shimmer-wave 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cortex-shimmer::after,
+  .cortex-card-enter,
+  .cortex-confetti-piece,
+  .cortex-tool-shimmer-border::before {
+    animation: none !important;
+  }
+}
+

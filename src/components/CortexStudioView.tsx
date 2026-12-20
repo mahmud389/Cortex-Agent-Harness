@@ -35,6 +35,7 @@ import {
 import type { AppView } from '../types/cortex';
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import { saveUserSecret } from '../lib/firestoreSync';
+import { IdePanelSkeleton } from './SkeletonShell';
 
 interface CortexStudioViewProps {
   getFreshIdToken: () => Promise<string | null>;
@@ -172,31 +173,141 @@ function getFileIcon(name: string) {
   return <FileCode2 size={13} className="shrink-0 text-neutral-500" />;
 }
 
+function tokenizeLine(line: string, lowerPath: string): Array<{ text: string; cls: string }> {
+  const baseCls = 'text-neutral-900 dark:text-neutral-100';
+  if (!line) return [{ text: ' ', cls: baseCls }];
+
+  // HTML / XML / SVG
+  if (lowerPath.endsWith('.html') || lowerPath.endsWith('.htm') || lowerPath.endsWith('.svg')) {
+    const out: Array<{ text: string; cls: string }> = [];
+    const regex = /(<!--[\s\S]*?-->|<\/?[a-zA-Z0-9-]+|\/?>|[a-zA-Z-:]+(?==)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(line)) !== null) {
+      if (m.index > last) out.push({ text: line.slice(last, m.index), cls: baseCls });
+      const tok = m[0];
+      let cls = baseCls;
+      if (tok.startsWith('<!--')) cls = 'text-neutral-400 dark:text-neutral-500 italic';
+      else if (tok.startsWith('<') || tok === '>' || tok === '/>') cls = 'text-sky-600 dark:text-sky-400';
+      else if (tok.startsWith('"') || tok.startsWith("'")) cls = 'text-emerald-600 dark:text-emerald-400';
+      else cls = 'text-amber-600 dark:text-amber-300';
+      out.push({ text: tok, cls });
+      last = regex.lastIndex;
+    }
+    if (last < line.length) out.push({ text: line.slice(last), cls: baseCls });
+    return out;
+  }
+
+  // CSS / SCSS
+  if (lowerPath.endsWith('.css') || lowerPath.endsWith('.scss')) {
+    const out: Array<{ text: string; cls: string }> = [];
+    const regex = /(\/\*[\s\S]*?\*\/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#[0-9a-fA-F]{3,8}\b|--[a-zA-Z0-9-]+|[a-zA-Z-]+(?=\s*:)|@[a-zA-Z-]+|-?\d+(?:\.\d+)?(?:px|rem|em|vh|vw|%|s|ms|deg)?\b)/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(line)) !== null) {
+      if (m.index > last) out.push({ text: line.slice(last, m.index), cls: baseCls });
+      const tok = m[0];
+      let cls = baseCls;
+      if (tok.startsWith('/*')) cls = 'text-neutral-400 dark:text-neutral-500 italic';
+      else if (tok.startsWith('"') || tok.startsWith("'")) cls = 'text-emerald-600 dark:text-emerald-400';
+      else if (tok.startsWith('@')) cls = 'text-purple-600 dark:text-purple-400';
+      else if (tok.startsWith('#') || /^-?\d/.test(tok)) cls = 'text-amber-600 dark:text-amber-300';
+      else if (tok.startsWith('--')) cls = 'text-cyan-600 dark:text-cyan-300';
+      else cls = 'text-sky-600 dark:text-sky-400';
+      out.push({ text: tok, cls });
+      last = regex.lastIndex;
+    }
+    if (last < line.length) out.push({ text: line.slice(last), cls: baseCls });
+    return out;
+  }
+
+  // JSON
+  if (lowerPath.endsWith('.json')) {
+    const out: Array<{ text: string; cls: string }> = [];
+    const regex = /("(?:[^"\\]|\\.)*"\s*(?=:)|"(?:[^"\\]|\\.)*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(line)) !== null) {
+      if (m.index > last) out.push({ text: line.slice(last, m.index), cls: baseCls });
+      const tok = m[0];
+      let cls = baseCls;
+      if (tok.startsWith('"') && regex.lastIndex < line.length && line[regex.lastIndex] === ':') cls = 'text-sky-600 dark:text-sky-400';
+      else if (tok.startsWith('"')) cls = 'text-emerald-600 dark:text-emerald-400';
+      else if (tok === 'true' || tok === 'false' || tok === 'null') cls = 'text-purple-600 dark:text-purple-400';
+      else cls = 'text-amber-600 dark:text-amber-300';
+      out.push({ text: tok, cls });
+      last = regex.lastIndex;
+    }
+    if (last < line.length) out.push({ text: line.slice(last), cls: baseCls });
+    return out;
+  }
+
+  // Markdown
+  if (lowerPath.endsWith('.md')) {
+    const trimmed = line.trimStart();
+    if (/^#{1,6}\s/.test(trimmed)) return [{ text: line, cls: 'text-sky-600 dark:text-sky-400 font-semibold' }];
+    const out: Array<{ text: string; cls: string }> = [];
+    const regex = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(line)) !== null) {
+      if (m.index > last) out.push({ text: line.slice(last, m.index), cls: baseCls });
+      const tok = m[0];
+      const cls = tok.startsWith('`')
+        ? 'text-amber-600 dark:text-amber-300'
+        : tok.startsWith('**')
+          ? 'text-purple-600 dark:text-purple-400 font-semibold'
+          : 'text-emerald-600 dark:text-emerald-400';
+      out.push({ text: tok, cls });
+      last = regex.lastIndex;
+    }
+    if (last < line.length) out.push({ text: line.slice(last), cls: baseCls });
+    return out;
+  }
+
+  // JS / TS / JSX / TSX / Python / Shell default
+  const isPyOrSh = lowerPath.endsWith('.py') || lowerPath.endsWith('.sh');
+  const commentRegex = isPyOrSh ? /(#.*)$/ : /(\/\/.*|\/\*[\s\S]*?\*\/)$/;
+  const commentMatch = commentRegex.exec(line);
+  const codePart = commentMatch ? line.slice(0, commentMatch.index) : line;
+  const commentPart = commentMatch ? commentMatch[0] : '';
+
+  const kw = isPyOrSh
+    ? /\b(def|class|import|from|as|return|if|elif|else|for|while|in|not|and|or|try|except|finally|with|async|await|lambda|pass|break|continue|True|False|None|echo|export|fi|done|then|do|local|set)\b/
+    : /\b(import|export|default|from|const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|class|extends|new|try|catch|finally|throw|async|await|typeof|instanceof|in|of|interface|type|enum|true|false|null|undefined|this|super|void)\b/;
+
+  const out: Array<{ text: string; cls: string }> = [];
+  const regex = new RegExp(`("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|\`(?:[^\`\\\\]|\\\\.)*\`|${kw.source}|\\b\\d+(?:\\.\\d+)?\\b)`, 'g');
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(codePart)) !== null) {
+    if (m.index > last) out.push({ text: codePart.slice(last, m.index), cls: baseCls });
+    const tok = m[0];
+    let cls = baseCls;
+    if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) cls = 'text-emerald-600 dark:text-emerald-400';
+    else if (/^\d/.test(tok)) cls = 'text-amber-600 dark:text-amber-300';
+    else cls = 'text-purple-600 dark:text-purple-400';
+    out.push({ text: tok, cls });
+    last = regex.lastIndex;
+  }
+  if (last < codePart.length) out.push({ text: codePart.slice(last), cls: baseCls });
+  if (commentPart) out.push({ text: commentPart, cls: 'text-neutral-400 dark:text-neutral-500 italic' });
+  return out;
+}
+
 function renderSyntaxHighlightedCode(code: string, filePath: string) {
   const lines = code.split('\n');
   const lowerPath = filePath.toLowerCase();
   return lines.map((line, idx) => {
-    const trimmed = line.trim();
-    let tokenClass = 'text-neutral-900 dark:text-neutral-100';
-    if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('/*')) {
-      tokenClass = 'text-neutral-400 dark:text-neutral-500 italic';
-    } else if (lowerPath.endsWith('.html') || lowerPath.endsWith('.htm')) {
-      if (trimmed.startsWith('<') || trimmed.startsWith('</')) tokenClass = 'text-blue-600 dark:text-blue-400 font-semibold';
-      else if (trimmed.includes('=')) tokenClass = 'text-amber-700 dark:text-amber-300';
-    } else if (lowerPath.endsWith('.css') || lowerPath.endsWith('.scss')) {
-      if (trimmed.endsWith('{') || trimmed.endsWith('}')) tokenClass = 'text-purple-600 dark:text-purple-400 font-semibold';
-      else if (trimmed.includes(':')) tokenClass = 'text-cyan-700 dark:text-cyan-300';
-    } else if (lowerPath.endsWith('.js') || lowerPath.endsWith('.ts') || lowerPath.endsWith('.jsx') || lowerPath.endsWith('.tsx')) {
-      if (/^(import|export|const|let|var|function|return|if|else|for|while|class|async|await)\b/.test(trimmed)) {
-        tokenClass = 'text-purple-600 dark:text-purple-400 font-semibold';
-      } else if (trimmed.startsWith('"') || trimmed.startsWith("'") || trimmed.startsWith('`')) {
-        tokenClass = 'text-emerald-600 dark:text-emerald-400';
-      }
-    }
+    const tokens = tokenizeLine(line, lowerPath);
     return (
-      <div key={idx} className="flex font-mono text-[13px] leading-6 min-h-[24px]">
+      <div key={idx} className="flex font-mono text-[13px] leading-6 min-h-[24px] whitespace-pre">
         <span className="w-12 shrink-0 text-right pr-4 select-none text-neutral-400 dark:text-neutral-600">{idx + 1}</span>
-        <span className={`whitespace-pre ${tokenClass}`}>{line || ' '}</span>
+        <span className="whitespace-pre">
+          {tokens.map((t, ti) => (
+            <span key={ti} className={t.cls}>{t.text}</span>
+          ))}
+        </span>
       </div>
     );
   });
@@ -225,6 +336,8 @@ export function CortexStudioView({
 
   const [leftPanel, setLeftPanel] = useState<LeftPanel>('explorer');
   const [bottomTab, setBottomTab] = useState<BottomTab>('terminal');
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [bottomDockExpanded, setBottomDockExpanded] = useState(true);
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
@@ -294,6 +407,7 @@ export function CortexStudioView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autosaveTimerRef = useRef<number | null>(null);
+  const editorBackdropRef = useRef<HTMLDivElement | null>(null);
 
   const apiFetch = useCallback(
     async <T = Record<string, unknown>>(
@@ -812,11 +926,17 @@ export function CortexStudioView({
     setStatusMessage(`IDE server ${action === 'start' ? 'started on 127.0.0.1:31337' : 'stopped'}.`);
   };
 
-  const handleLaunchIdeOnDesktop = async () => {
+  const handleLaunchIdeOnDesktop = async (forceReopen = true) => {
     setIdeBusy(true);
-    const res = await apiFetch<{ ok: boolean; desktopShortcut?: string; error?: string }>(
+    const res = await apiFetch<{ ok: boolean; desktopShortcut?: string; activeFolder?: string; error?: string }>(
       '/api/studio/ide/launch-desktop',
-      { method: 'POST', body: JSON.stringify({ workspaceId: activeWsId || undefined }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          workspaceId: activeWsId || undefined,
+          reopen: forceReopen,
+        }),
+      },
     );
     setIdeBusy(false);
     if (!res.ok || !res.data.ok) {
@@ -825,7 +945,11 @@ export function CortexStudioView({
     }
     const rtRes = await apiFetch<RuntimeInspectData & { ok: boolean }>('/api/studio/runtime/inspect');
     if (rtRes.ok) setRuntimeInfo(rtRes.data);
-    setStatusMessage('Cortex Studio IDE opened on VM Desktop.');
+    setStatusMessage(
+      res.data.activeFolder
+        ? `Opened ${res.data.activeFolder.split('/').pop()} in VM IDE.`
+        : 'Cortex Studio IDE opened on VM Desktop.',
+    );
   };
 
   const handleGitCommit = async () => {
@@ -977,6 +1101,10 @@ export function CortexStudioView({
       prev.map((t) => (t.path === activeDoc.path ? { ...t, content: updated, lineCount: updated.split('\n').length } : t)),
     );
   };
+
+  if (loading && !health) {
+    return <IdePanelSkeleton />;
+  }
 
   // Unconfigured or unauthorized state: honest setup guidance without fake data
   if (!loading && health && (!health.vmConfigured || !health.authorization.authorized)) {
@@ -1133,7 +1261,7 @@ export function CortexStudioView({
             ) : (
               workspaces.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.id} ({w.fileCount ?? 0} files)
+                  {w.name && w.name !== w.id ? `${w.name} (${w.id})` : w.id} ({w.fileCount ?? 0} files)
                 </option>
               ))
             )}
@@ -1213,6 +1341,15 @@ export function CortexStudioView({
               </button>
               <button
                 type="button"
+                onClick={() => void handleLaunchIdeOnDesktop(true)}
+                disabled={ideBusy}
+                className="h-7 px-2 rounded-md border border-neutral-200 dark:border-neutral-800 text-[11px] font-medium hover:bg-neutral-100 dark:hover:bg-neutral-900 cursor-pointer whitespace-nowrap disabled:opacity-40"
+                title="Open this exact workspace inside the VM Desktop OpenVSCode IDE"
+              >
+                {ideBusy ? 'Opening...' : 'Open in VM IDE'}
+              </button>
+              <button
+                type="button"
                 onClick={() =>
                   activePreviewUrl
                     ? setShowPreviewSplit((v) => !v)
@@ -1265,7 +1402,18 @@ export function CortexStudioView({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setLeftPanel(item.id)}
+                onClick={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    if (leftPanel === item.id && mobilePanelOpen) {
+                      setMobilePanelOpen(false);
+                    } else {
+                      setLeftPanel(item.id);
+                      setMobilePanelOpen(true);
+                    }
+                  } else {
+                    setLeftPanel(item.id);
+                  }
+                }}
                 title={item.label}
                 className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
                   active
@@ -1279,8 +1427,34 @@ export function CortexStudioView({
           })}
         </div>
 
-        {/* Left Sidebar Panel */}
-        <aside className="w-64 border-r border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex flex-col min-h-0 shrink-0 hidden md:flex">
+        {/* Left Sidebar Panel (Desktop persistent, Mobile slide-over drawer) */}
+        {mobilePanelOpen && (
+          <div
+            className="fixed inset-0 z-40 bg-black/55 backdrop-blur-xs md:hidden"
+            onClick={() => setMobilePanelOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+        <aside
+          className={`${
+            mobilePanelOpen
+              ? 'fixed inset-y-0 left-10 z-50 flex w-[min(78vw,280px)] shadow-2xl md:static md:w-64 md:shadow-none md:z-auto'
+              : 'hidden md:flex md:w-64'
+          } border-r border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex-col min-h-0 shrink-0`}
+        >
+          {mobilePanelOpen && (
+            <div className="md:hidden h-9 px-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between text-[11px] font-medium text-neutral-500 shrink-0">
+              <span className="uppercase tracking-[0.06em]">{leftPanel}</span>
+              <button
+                type="button"
+                onClick={() => setMobilePanelOpen(false)}
+                className="p-1 rounded hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                aria-label="Close panel"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
           {leftPanel === 'explorer' && (
             <>
               <div className="h-9 px-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
@@ -1834,45 +2008,58 @@ export function CortexStudioView({
 
               {/* Textarea / Welcome Canvas */}
               {activeDoc ? (
-                <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative bg-white dark:bg-black">
-                  <div className="absolute inset-0 overflow-auto p-4 pointer-events-none z-0">
-                    {renderSyntaxHighlightedCode(activeDoc.content, activeDoc.path)}
-                  </div>
-                  <textarea
-                    value={activeDoc.content}
-                    spellCheck={false}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setOpenTabs((prev) =>
-                        prev.map((t) =>
-                          t.path === activeDoc.path
-                            ? { ...t, content: val, lineCount: val.split('\n').length }
-                            : t,
-                        ),
-                      );
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Tab') {
-                        e.preventDefault();
-                        const el = e.currentTarget;
-                        const start = el.selectionStart;
-                        const end = el.selectionEnd;
-                        const next = `${activeDoc.content.slice(0, start)}  ${activeDoc.content.slice(end)}`;
+                <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-white dark:bg-black">
+                  <div className="flex-1 relative min-h-0 overflow-hidden">
+                    <div
+                      ref={editorBackdropRef}
+                      aria-hidden="true"
+                      className="absolute inset-0 overflow-hidden p-4 pointer-events-none z-0"
+                    >
+                      {renderSyntaxHighlightedCode(activeDoc.content, activeDoc.path)}
+                    </div>
+                    <textarea
+                      value={activeDoc.content}
+                      spellCheck={false}
+                      wrap="off"
+                      onScroll={(e) => {
+                        if (editorBackdropRef.current) {
+                          editorBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                          editorBackdropRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                        }
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value;
                         setOpenTabs((prev) =>
-                          prev.map((t) => (t.path === activeDoc.path ? { ...t, content: next } : t)),
+                          prev.map((t) =>
+                            t.path === activeDoc.path
+                              ? { ...t, content: val, lineCount: val.split('\n').length }
+                              : t,
+                          ),
                         );
-                        requestAnimationFrame(() => {
-                          el.selectionStart = el.selectionEnd = start + 2;
-                        });
-                      }
-                    }}
-                    onSelect={(e) => {
-                      const el = e.currentTarget;
-                      const upto = el.value.slice(0, el.selectionStart).split('\n');
-                      setCursorPos({ line: upto.length, col: (upto[upto.length - 1]?.length || 0) + 1 });
-                    }}
-                    className="absolute inset-0 w-full h-full p-4 pl-16 bg-transparent text-transparent caret-black dark:caret-white resize-none font-mono text-[13px] leading-6 z-10 outline-none"
-                  />
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Tab') {
+                          e.preventDefault();
+                          const el = e.currentTarget;
+                          const start = el.selectionStart;
+                          const end = el.selectionEnd;
+                          const next = `${activeDoc.content.slice(0, start)}  ${activeDoc.content.slice(end)}`;
+                          setOpenTabs((prev) =>
+                            prev.map((t) => (t.path === activeDoc.path ? { ...t, content: next } : t)),
+                          );
+                          requestAnimationFrame(() => {
+                            el.selectionStart = el.selectionEnd = start + 2;
+                          });
+                        }
+                      }}
+                      onSelect={(e) => {
+                        const el = e.currentTarget;
+                        const upto = el.value.slice(0, el.selectionStart).split('\n');
+                        setCursorPos({ line: upto.length, col: (upto[upto.length - 1]?.length || 0) + 1 });
+                      }}
+                      className="absolute inset-0 w-full h-full p-4 pl-16 bg-transparent text-transparent caret-black dark:caret-white resize-none font-mono text-[13px] leading-6 whitespace-pre overflow-auto z-10 outline-none"
+                    />
+                  </div>
                   <div className="h-6 px-3 border-t border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between text-[11px] font-mono text-neutral-500">
                     <span>{activeDoc.path}</span>
                     <span>
@@ -1965,10 +2152,14 @@ export function CortexStudioView({
             )}
           </div>
 
-          {/* Bottom Dock (Terminal / Problems / Output / Previews / Audit) */}
-          <div className="h-52 border-t border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex flex-col shrink-0">
-            <div className="h-8 px-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
+          {/* Collapsible Bottom Dock (Terminal / Problems / Output / Previews / Audit) */}
+          <div
+            className={`${
+              bottomDockExpanded ? 'h-48 sm:h-52' : 'h-9'
+            } border-t border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex flex-col shrink-0 transition-[height] duration-150`}
+          >
+            <div className="h-9 px-2.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 overflow-x-auto">
+              <div className="flex items-center gap-1 shrink-0">
                 {(
                   [
                     { id: 'terminal', label: 'Terminal', icon: TerminalIcon },
@@ -1983,9 +2174,12 @@ export function CortexStudioView({
                     <button
                       key={t.id}
                       type="button"
-                      onClick={() => setBottomTab(t.id)}
-                      className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
-                        bottomTab === t.id
+                      onClick={() => {
+                        setBottomTab(t.id);
+                        if (!bottomDockExpanded) setBottomDockExpanded(true);
+                      }}
+                      className={`h-7 px-2 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                        bottomTab === t.id && bottomDockExpanded
                           ? 'bg-neutral-200/80 dark:bg-neutral-800 text-black dark:text-white'
                           : 'text-neutral-500 hover:text-black dark:hover:text-white'
                       }`}
@@ -1997,31 +2191,41 @@ export function CortexStudioView({
                 })}
               </div>
 
-              {bottomTab === 'terminal' && (
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={activeTermId || ''}
-                    onChange={(e) => setActiveTermId(e.target.value || null)}
-                    className="h-6 px-1.5 rounded bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-[11px] font-mono"
-                  >
-                    <option value="">Default Session</option>
-                    {terminals.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} ({t.id})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => void handleNewTerminal()}
-                    className="h-6 px-2 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] cursor-pointer"
-                  >
-                    + Shell
-                  </button>
-                </div>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {bottomDockExpanded && bottomTab === 'terminal' && (
+                  <>
+                    <select
+                      value={activeTermId || ''}
+                      onChange={(e) => setActiveTermId(e.target.value || null)}
+                      className="h-6 px-1.5 rounded bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-[11px] font-mono max-w-[130px]"
+                    >
+                      <option value="">Default Session</option>
+                      {terminals.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.id})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void handleNewTerminal()}
+                      className="h-6 px-2 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] cursor-pointer whitespace-nowrap"
+                    >
+                      + Shell
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setBottomDockExpanded((v) => !v)}
+                  className="h-6 px-2 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer whitespace-nowrap"
+                >
+                  {bottomDockExpanded ? 'Hide' : 'Show'}
+                </button>
+              </div>
             </div>
 
+            {bottomDockExpanded && (
             <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
               {bottomTab === 'terminal' && (
                 <>
@@ -2134,6 +2338,7 @@ export function CortexStudioView({
                 </div>
               )}
             </div>
+            )}
           </div>
         </div>
       </div>

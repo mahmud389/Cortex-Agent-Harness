@@ -1,6 +1,7 @@
 export type AppView =
   | 'landing'
   | 'overview'
+  | 'playground'
   | 'studio'
   | 'oauth'
   | 'chat'

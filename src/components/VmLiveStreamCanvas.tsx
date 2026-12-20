@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import RFB from '@novnc/novnc';
-import { ExternalLink, Maximize2, Minimize2, RefreshCw, Terminal } from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2, MousePointer2, RefreshCw, Terminal } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
+import { VirtualTrackpadOverlay } from './VirtualTrackpadOverlay';
 
 interface VmLiveStreamCanvasProps {
   wsUrl: string;
@@ -32,9 +34,11 @@ export function VmLiveStreamCanvas({
   const rfbRef = useRef<RFB | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const { t } = useI18n();
   const [desktopTitle, setDesktopTitle] = useState<string>('Linux VM Desktop');
   const [attempt, setAttempt] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showTrackpad, setShowTrackpad] = useState(false);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -178,6 +182,58 @@ export function VmLiveStreamCanvas({
     }
   };
 
+  const getRfbWire = () =>
+    rfbRef.current as unknown as {
+      _rfbConnectionState?: string;
+      _sock?: { send?: (data: number[]) => void };
+      _sendMouse?: (x: number, y: number, mask: number) => void;
+      sendKey?: (keysym: number, code: string, down?: boolean) => void;
+    } | null;
+
+  const handlePadMove = (x: number, y: number) => {
+    const rfb = getRfbWire();
+    rfb?._sendMouse?.(x, y, 0);
+  };
+
+  const handlePadClick = (x: number, y: number, button: 1 | 2 | 4, doubleClick = false) => {
+    const rfb = getRfbWire();
+    if (!rfb?._sendMouse) return;
+    rfb._sendMouse(x, y, button);
+    window.setTimeout(() => rfb._sendMouse?.(x, y, 0), 40);
+    if (doubleClick) {
+      window.setTimeout(() => {
+        rfb._sendMouse?.(x, y, button);
+        window.setTimeout(() => rfb._sendMouse?.(x, y, 0), 40);
+      }, 110);
+    }
+  };
+
+  const handlePadScroll = (x: number, y: number, deltaY: number) => {
+    const rfb = getRfbWire();
+    if (!rfb?._sendMouse) return;
+    // RFB button mask: 8 = wheel up, 16 = wheel down
+    const mask = deltaY < 0 ? 8 : 16;
+    rfb._sendMouse(x, y, mask);
+    window.setTimeout(() => rfb._sendMouse?.(x, y, 0), 30);
+  };
+
+  const handlePadKey = (
+    keysym: number,
+    code: string,
+    mods?: { ctrl?: boolean; alt?: boolean; shift?: boolean },
+  ) => {
+    const rfb = getRfbWire();
+    if (!rfb?.sendKey) return;
+    if (mods?.ctrl) rfb.sendKey(0xffe3, 'ControlLeft', true);
+    if (mods?.alt) rfb.sendKey(0xffe9, 'AltLeft', true);
+    if (mods?.shift) rfb.sendKey(0xffe1, 'ShiftLeft', true);
+    rfb.sendKey(keysym, code, true);
+    rfb.sendKey(keysym, code, false);
+    if (mods?.shift) rfb.sendKey(0xffe1, 'ShiftLeft', false);
+    if (mods?.alt) rfb.sendKey(0xffe9, 'AltLeft', false);
+    if (mods?.ctrl) rfb.sendKey(0xffe3, 'ControlLeft', false);
+  };
+
   return (
     <div
       ref={wrapperRef}
@@ -224,6 +280,18 @@ export function VmLiveStreamCanvas({
               {launchingIde ? 'Launching IDE...' : 'Open Cortex Studio IDE'}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowTrackpad((v) => !v)}
+            className={`h-7 px-2 rounded border text-[11px] flex items-center gap-1 cursor-pointer ${
+              showTrackpad
+                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                : 'border-neutral-700 text-neutral-200 hover:border-neutral-500'
+            }`}
+          >
+            <MousePointer2 size={11} />
+            {showTrackpad ? t('trackpad.hide') : t('trackpad.show')}
+          </button>
           <button
             type="button"
             onClick={() => rfbRef.current?.sendCtrlAltDel()}
@@ -280,7 +348,7 @@ export function VmLiveStreamCanvas({
       {/* Interactive noVNC Canvas Stage */}
       <div
         className={`relative w-full bg-[#050505] ${
-          isFullscreen ? 'flex-1 h-full' : 'h-[540px]'
+          isFullscreen ? 'flex-1 h-full' : 'h-[420px] sm:h-[540px]'
         }`}
         onClick={() => rfbRef.current?.focus()}
       >
@@ -306,6 +374,15 @@ export function VmLiveStreamCanvas({
           </div>
         )}
       </div>
+
+      <VirtualTrackpadOverlay
+        visible={showTrackpad}
+        onClose={() => setShowTrackpad(false)}
+        onMove={handlePadMove}
+        onClick={handlePadClick}
+        onScroll={handlePadScroll}
+        onKey={handlePadKey}
+      />
     </div>
   );
 }

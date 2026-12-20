@@ -64,6 +64,7 @@ import { handleInstaboxRoute } from './server/instaboxRoutes.ts';
 import { handleStudioRoute } from './server/studioRoutes.ts';
 import { hydrateInstaboxSecretFromFirestore } from './server/instaboxClient.ts';
 import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from './server/browserWorker.ts';
+import { runAiPlaygroundStream, validateAiProviderKey } from './server/aiPlaygroundRoutes.ts';
 
 dotenv.config();
 
@@ -947,6 +948,83 @@ app.all(/^\/api\/studio(?:\/.*)?$/, async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected Cortex Studio error' });
   }
+});
+
+// Cortex AI Playground (BYOK multi-provider proxy with full MCP tool parity)
+app.post('/api/ai/validate', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const pkceClaims = firebaseUser ? null : verifyPkceAccessToken(req.headers.authorization);
+  const bearerMeta = firebaseUser || pkceClaims ? null : verifyPersonalBearerToken(req.headers.authorization);
+  if (!firebaseUser && !pkceClaims && !bearerMeta) {
+    res.status(401).json({ ok: false, error: 'Sign in first to validate AI provider keys.' });
+    return;
+  }
+  const body =
+    req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+      ? (req.body as Record<string, unknown>)
+      : {};
+  const result = await validateAiProviderKey(body);
+  res.status(result.status).json(result.data);
+});
+
+app.post('/api/ai/chat', async (req, res) => {
+  const authHeader = req.headers.authorization;
+  const pkceClaims = verifyPkceAccessToken(authHeader);
+  const firebaseUser = pkceClaims ? null : await verifyFirebaseBearerToken(authHeader);
+  const bearerMeta = pkceClaims || firebaseUser ? null : verifyPersonalBearerToken(authHeader);
+  if (!firebaseUser && !pkceClaims && !bearerMeta) {
+    res.status(401).json({ ok: false, error: 'Sign in first to use Cortex AI Playground.' });
+    return;
+  }
+  const rawFbToken = firebaseUser ? extractRawBearer(authHeader) : null;
+  if (firebaseUser?.uid && rawFbToken) {
+    await hydrateInstaboxSecretFromFirestore(firebaseUser.uid, rawFbToken);
+  }
+  const resolvedUser =
+    firebaseUser ??
+    (pkceClaims?.uid
+      ? { uid: pkceClaims.uid, email: pkceClaims.email, name: null, emailVerified: true }
+      : bearerMeta?.ownerUid
+        ? { uid: bearerMeta.ownerUid, email: bearerMeta.ownerEmail ?? null, name: null, emailVerified: true }
+        : null);
+  const body =
+    req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+      ? (req.body as Record<string, unknown>)
+      : {};
+
+  res.status(200);
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const ac = new AbortController();
+  req.on('close', () => ac.abort());
+
+  await runAiPlaygroundStream({
+    body,
+    mcpCtx: {
+      source: 'ai-playground',
+      firebaseUser: resolvedUser,
+      bearerTokenLabel: bearerMeta?.label ?? null,
+      pkceClaims,
+      cookieSessionId: (req.cookies?.[SESSION_COOKIE_NAME] as string | undefined) ?? null,
+      baseUrl: getRequestBaseUrl(req),
+      firebaseIdToken: rawFbToken,
+      googleAccessToken:
+        typeof req.headers['x-google-access-token'] === 'string'
+          ? req.headers['x-google-access-token'].trim() || null
+          : null,
+    },
+    emit: (event) => {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify(event)}\n`);
+      }
+    },
+    signal: ac.signal,
+  });
+
+  if (!res.writableEnded) res.end();
 });
 
 // Mount Vite in dev or dist/ in production on port 3000

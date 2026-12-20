@@ -20,8 +20,13 @@ import {
   FileText,
   ArrowUp,
   ArrowDown,
+  KeyRound,
+  Code2,
 } from 'lucide-react';
 import type { AppView } from '../types/cortex';
+import { useFirebaseAuth } from '../context/FirebaseContext';
+import { deleteUserSecret, saveUserSecret } from '../lib/firestoreSync';
+import { VmLiveStreamCanvas } from './VmLiveStreamCanvas';
 
 interface InstaboxVmViewProps {
   getFreshIdToken: () => Promise<string | null>;
@@ -75,6 +80,7 @@ function formatMemGiB(memMiB?: number): string {
 }
 
 export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewProps) {
+  const { user } = useFirebaseAuth();
   const [loading, setLoading] = useState(true);
   const [configured, setConfigured] = useState(false);
   const [configSource, setConfigSource] = useState<'env' | 'user_secret' | 'none'>('none');
@@ -84,12 +90,18 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<VmTab>('desktop');
+  const [byokKeyInput, setByokKeyInput] = useState('');
+  const [byokSaving, setByokSaving] = useState(false);
+  const [showKeyManager, setShowKeyManager] = useState(false);
 
   // Desktop & Computer Use state
   const [desktop, setDesktop] = useState<DesktopState | null>(null);
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
+  const [streamWsUrl, setStreamWsUrl] = useState<string | null>(null);
+  const [streamToken, setStreamToken] = useState<string | null>(null);
   const [streamExpiresAt, setStreamExpiresAt] = useState<string | null>(null);
-  const [embedStream, setEmbedStream] = useState(false);
+  const [embedStream, setEmbedStream] = useState(true);
+  const [launchingIde, setLaunchingIde] = useState(false);
   const [shotBase64, setShotBase64] = useState<string | null>(null);
   const [shotSize, setShotSize] = useState<{ width: number | null; height: number | null }>({
     width: null,
@@ -189,6 +201,62 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
     window.setTimeout(() => setCopiedId(null), 1500);
   };
 
+  const handleSaveByokKey = async () => {
+    const clean = byokKeyInput.trim();
+    if (!clean) return;
+    setByokSaving(true);
+    setStatusError(null);
+    setNotice(null);
+    try {
+      const resp = await fetch('/api/connections/providers/instabox', {
+        method: 'POST',
+        headers: await authHeaders(true),
+        body: JSON.stringify({ token: clean }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        machines?: MachineSummary[];
+      };
+      if (!resp.ok || !data.ok) {
+        setStatusError(data.error || 'Could not validate InstaBox API key.');
+        return;
+      }
+      if (user) {
+        void saveUserSecret(user.uid, 'instabox', clean);
+      }
+      setByokKeyInput('');
+      setShowKeyManager(false);
+      const count = Array.isArray(data.machines) ? data.machines.length : 0;
+      setNotice(`Connected personal InstaBox key (${count} VM${count === 1 ? '' : 's'} detected).`);
+      await loadStatus();
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Failed to connect InstaBox key.');
+    } finally {
+      setByokSaving(false);
+    }
+  };
+
+  const handleDisconnectByokKey = async () => {
+    setByokSaving(true);
+    setStatusError(null);
+    setNotice(null);
+    try {
+      await fetch('/api/connections/providers/instabox', {
+        method: 'DELETE',
+        headers: await authHeaders(false),
+      });
+      if (user) {
+        void deleteUserSecret(user.uid, 'instabox');
+      }
+      setShowKeyManager(false);
+      setNotice('Personal InstaBox API key disconnected.');
+      await loadStatus();
+    } finally {
+      setByokSaving(false);
+    }
+  };
+
   const handleLifecycle = async (action: 'wake' | 'start' | 'stop' | 'suspend' | 'resume') => {
     setBusy(`life:${action}`);
     setNotice(null);
@@ -237,25 +305,74 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
     setBusy('stream');
     setStatusError(null);
     try {
+      const headers = await authHeaders(true);
+      // Ensure X11 desktop is running before connecting the live stream
+      const stResp = await fetch(`${machinePath}/desktop`, { headers: await authHeaders() });
+      const stData = (await stResp.json().catch(() => ({}))) as { ok?: boolean; desktop?: DesktopState };
+      if (stData.desktop) setDesktop(stData.desktop);
+      if (stData.desktop && !stData.desktop.running) {
+        if (!stData.desktop.installed) {
+          await fetch(`${machinePath}/desktop`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ action: 'install' }),
+          });
+        }
+        const startResp = await fetch(`${machinePath}/desktop`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ action: 'start', width: 1280, height: 800 }),
+        });
+        const startData = (await startResp.json().catch(() => ({}))) as { desktop?: DesktopState };
+        if (startData.desktop) setDesktop(startData.desktop);
+      }
+
       const resp = await fetch(`${machinePath}/desktop/stream`, {
         method: 'POST',
-        headers: await authHeaders(true),
+        headers,
         body: JSON.stringify({ ttlSeconds: 900, viewOnly: false }),
       });
       const data = (await resp.json()) as {
         ok?: boolean;
-        stream?: { url?: string; expiresAt?: string };
+        stream?: { url?: string; wsUrl?: string; token?: string; expiresAt?: string };
         error?: string;
       };
       if (!resp.ok || !data.ok || !data.stream?.url) {
         setStatusError(data.error || 'Could not create live desktop stream URL.');
       } else {
         setStreamUrl(data.stream.url);
+        setStreamWsUrl(data.stream.wsUrl || null);
+        setStreamToken(data.stream.token || null);
         setStreamExpiresAt(data.stream.expiresAt || null);
-        setNotice('Live interactive desktop stream link generated.');
+        setEmbedStream(true);
+        setNotice('Connected live interactive VM desktop stream inside Cortex.');
       }
     } finally {
       setBusy(null);
+    }
+  };
+
+  const handleLaunchStudioIdeOnDesktop = async () => {
+    setLaunchingIde(true);
+    setStatusError(null);
+    try {
+      const resp = await fetch('/api/studio/ide/launch-desktop', {
+        method: 'POST',
+        headers: await authHeaders(true),
+        body: JSON.stringify({ machineId: activeMachine?.id || (selectedId !== 'default' ? selectedId : undefined) }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; error?: string; desktopShortcut?: string };
+      if (!resp.ok || !data.ok) {
+        setStatusError(data.error || 'Could not launch Cortex Studio IDE inside VM desktop.');
+      } else {
+        setNotice(
+          `Cortex Studio IDE launched on VM desktop (shortcut created at ${data.desktopShortcut || '/data/home/Desktop/Cortex Studio.desktop'}).`,
+        );
+      }
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Failed launching Cortex Studio IDE.');
+    } finally {
+      setLaunchingIde(false);
     }
   };
 
@@ -603,13 +720,50 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
                 {activeMachine.spec?.diskGiB ?? 20} GiB
               </div>
             </div>
-            <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a]">
-              <div className="text-[11px] font-mono text-neutral-500">KEY SOURCE</div>
-              <div className="text-[14px] font-medium text-black dark:text-white mt-0.5 font-mono">
-                {configSource === 'env' ? 'ENV (Vercel/Server)' : 'Catalog Secret'}
+              <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-mono text-neutral-500">KEY SOURCE</div>
+                  <div className="text-[14px] font-medium text-black dark:text-white mt-0.5 font-mono">
+                    {configSource === 'user_secret' ? 'Personal Key (BYOK)' : configSource === 'env' ? 'Server Env' : 'Unset'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowKeyManager((v) => !v)}
+                  className="h-7 px-2.5 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white cursor-pointer"
+                >
+                  <KeyRound size={11} className="inline mr-1" />
+                  Manage Key
+                </button>
               </div>
             </div>
-          </div>
+          )}
+
+        {configured && showKeyManager && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveByokKey();
+            }}
+            className="p-4 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+          >
+            <input
+              type="password"
+              value={byokKeyInput}
+              onChange={(e) => setByokKeyInput(e.target.value)}
+              placeholder="Paste new personal ibk_... API key to switch VMs..."
+              autoComplete="off"
+              className={`flex-1 font-mono ${INPUT_CLS}`}
+            />
+            <button type="submit" disabled={byokSaving || !byokKeyInput.trim()} className={BTN_PRIMARY}>
+              {byokSaving ? 'Verifying...' : 'Update Key'}
+            </button>
+            {configSource === 'user_secret' && (
+              <button type="button" disabled={byokSaving} onClick={() => void handleDisconnectByokKey()} className={BTN_SECONDARY}>
+                Disconnect
+              </button>
+            )}
+          </form>
         )}
 
         {/* Inline alerts */}
@@ -629,33 +783,42 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
           <div className="p-6 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] space-y-4">
             <div>
               <h2 className="text-[15px] font-semibold text-black dark:text-white">
-                Connect your InstaBox Cloud VM
+                Connect your personal InstaBox Cloud VM (BYOK)
               </h2>
               <p className="text-[13px] text-neutral-500 mt-1">
-                Add your InstaBox API key (<code className="font-mono">ibk_...</code>) as a server environment variable on Vercel so both this interface and external MCP clients can control your 4 vCPU / 8 GiB / 20 GiB VM directly.
+                Paste your own InstaBox API key (<code className="font-mono">ibk_...</code>) below. It is verified live, stored privately under your signed-in account, and powers Terminal, Python Sandbox, Browser Lab, and Cortex Studio with zero shared Vercel env vars.
               </p>
             </div>
-            <div className="grid sm:grid-cols-3 gap-3 text-[12px] font-mono">
-              <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black">
-                <div className="text-black dark:text-white font-semibold">INSTABOX_API_KEY</div>
-                <div className="text-neutral-500 mt-1 font-sans">Required · Your ibk_... API key</div>
-              </div>
-              <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black">
-                <div className="text-black dark:text-white font-semibold">INSTABOX_DEFAULT_MACHINE</div>
-                <div className="text-neutral-500 mt-1 font-sans">Optional · Machine ID (m_...) or name</div>
-              </div>
-              <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black">
-                <div className="text-black dark:text-white font-semibold">INSTABOX_API_BASE</div>
-                <div className="text-neutral-500 mt-1 font-sans">Optional · https://api.instabox.sh</div>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => onNavigate('hub')} className={BTN_PRIMARY}>
-                Paste Key in MCP Catalog
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveByokKey();
+              }}
+              className="flex flex-col sm:flex-row gap-2"
+            >
+              <input
+                type="password"
+                value={byokKeyInput}
+                onChange={(e) => setByokKeyInput(e.target.value)}
+                placeholder="ibk_... (paste your InstaBox API key)"
+                autoComplete="off"
+                className={`flex-1 font-mono ${INPUT_CLS}`}
+              />
+              <button type="submit" disabled={byokSaving || !byokKeyInput.trim()} className={BTN_PRIMARY}>
+                <KeyRound size={13} />
+                {byokSaving ? 'Verifying VM...' : 'Connect Personal VM'}
               </button>
-              <button type="button" onClick={() => void loadStatus()} className={BTN_SECONDARY}>
-                <RefreshCw size={13} /> Recheck Environment
-              </button>
+            </form>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
+              <span>{user ? `Account-scoped storage active (${user.email || user.uid}).` : 'Sign in for encrypted cross-session key persistence.'}</span>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => onNavigate('hub')} className="underline hover:text-black dark:hover:text-white cursor-pointer">
+                  Open MCP Catalog
+                </button>
+                <button type="button" onClick={() => void loadStatus()} className="underline hover:text-black dark:hover:text-white cursor-pointer">
+                  Recheck
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -701,22 +864,30 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
             {activeTab === 'desktop' && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" disabled={busy !== null} onClick={() => void handleCreateStream()} className={BTN_PRIMARY}>
+                    <Monitor size={13} /> {busy === 'stream' ? 'Connecting Stream...' : 'Stream Live Desktop'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null || launchingIde}
+                    onClick={() => void handleLaunchStudioIdeOnDesktop()}
+                    className={BTN_SECONDARY}
+                  >
+                    <Code2 size={13} /> {launchingIde ? 'Launching IDE...' : 'Launch Cortex Studio IDE'}
+                  </button>
                   <button type="button" disabled={busy !== null} onClick={() => void handleDesktopControl('status')} className={BTN_SECONDARY}>
                     Check Desktop
                   </button>
                   <button type="button" disabled={busy !== null} onClick={() => void handleDesktopControl('install')} className={BTN_SECONDARY}>
                     Install Desktop
                   </button>
-                  <button type="button" disabled={busy !== null} onClick={() => void handleDesktopControl('start')} className={BTN_PRIMARY}>
+                  <button type="button" disabled={busy !== null} onClick={() => void handleDesktopControl('start')} className={BTN_SECONDARY}>
                     <Play size={13} /> Start Desktop
                   </button>
                   <button type="button" disabled={busy !== null} onClick={() => void handleDesktopControl('stop')} className={BTN_SECONDARY}>
                     <Square size={12} /> Stop Desktop
                   </button>
-                  <button type="button" disabled={busy !== null} onClick={() => void handleCreateStream()} className={BTN_SECONDARY}>
-                    <ExternalLink size={13} /> Live Stream Link
-                  </button>
-                  <button type="button" disabled={busy !== null} onClick={() => void handleCaptureScreenshot()} className={BTN_PRIMARY}>
+                  <button type="button" disabled={busy !== null} onClick={() => void handleCaptureScreenshot()} className={BTN_SECONDARY}>
                     <Camera size={13} /> Capture Screenshot
                   </button>
                 </div>
@@ -731,31 +902,37 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
                 )}
 
                 {streamUrl && (
-                  <div className="p-3.5 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[12px] font-mono text-neutral-500">
-                        Signed stream URL {streamExpiresAt ? `(expires ${new Date(streamExpiresAt).toLocaleTimeString()})` : ''}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button type="button" onClick={() => setEmbedStream((v) => !v)} className={BTN_SECONDARY}>
-                          {embedStream ? 'Hide Embed' : 'Preview Inline'}
-                        </button>
-                        <a
-                          href={streamUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={BTN_PRIMARY}
-                        >
-                          <ExternalLink size={13} /> Open Live Desktop
-                        </a>
-                      </div>
-                    </div>
-                    {embedStream && (
-                      <iframe
-                        src={streamUrl}
-                        title="InstaBox Live Desktop Stream"
-                        className="w-full h-[460px] rounded border border-neutral-200 dark:border-neutral-800 bg-black"
+                  <div className="space-y-2">
+                    {embedStream && streamWsUrl && streamToken ? (
+                      <VmLiveStreamCanvas
+                        wsUrl={streamWsUrl}
+                        token={streamToken}
+                        externalUrl={streamUrl}
+                        expiresAt={streamExpiresAt}
+                        onRefreshStream={() => void handleCreateStream()}
+                        onCloseStream={() => setEmbedStream(false)}
+                        onLaunchStudioIde={() => void handleLaunchStudioIdeOnDesktop()}
+                        launchingIde={launchingIde}
                       />
+                    ) : (
+                      <div className="p-3.5 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[12px] font-mono text-neutral-500">
+                          Signed stream ready {streamExpiresAt ? `(expires ${new Date(streamExpiresAt).toLocaleTimeString()})` : ''}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button type="button" onClick={() => setEmbedStream(true)} className={BTN_PRIMARY}>
+                            <Monitor size={13} /> Resume Inline Stream
+                          </button>
+                          <a
+                            href={streamUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={BTN_SECONDARY}
+                          >
+                            <ExternalLink size={13} /> Open Live Desktop
+                          </a>
+                        </div>
+                      </div>
                     )}
                   </div>
                 )}
@@ -788,8 +965,38 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
                           className="w-full h-auto cursor-crosshair block"
                         />
                       ) : (
-                        <div className="text-[13px] text-neutral-500 p-8 text-center">
-                          Start the desktop and click <strong className="text-neutral-300">Capture Screenshot</strong> to view and click directly on the VM screen.
+                        <div className="text-[13px] text-neutral-400 p-8 text-center space-y-3">
+                          <div>
+                            Stream the live interactive VM desktop right above, or capture a PNG frame to click and type via Computer Use.
+                          </div>
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            {!streamUrl && (
+                              <button
+                                type="button"
+                                disabled={busy !== null}
+                                onClick={() => void handleCreateStream()}
+                                className="h-8 px-3 rounded-md bg-white text-black text-[12px] font-medium hover:bg-neutral-200 cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5"
+                              >
+                                <Monitor size={13} /> {busy === 'stream' ? 'Connecting...' : 'Stream Live Desktop'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy !== null || launchingIde}
+                              onClick={() => void handleLaunchStudioIdeOnDesktop()}
+                              className="h-8 px-3 rounded-md border border-neutral-700 text-neutral-200 text-[12px] font-medium hover:border-neutral-500 cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5"
+                            >
+                              <Code2 size={13} /> {launchingIde ? 'Launching IDE...' : 'Launch Cortex Studio IDE'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy !== null}
+                              onClick={() => void handleCaptureScreenshot()}
+                              className="h-8 px-3 rounded-md border border-neutral-700 text-neutral-200 text-[12px] font-medium hover:border-neutral-500 cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5"
+                            >
+                              <Camera size={13} /> Capture Screenshot
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

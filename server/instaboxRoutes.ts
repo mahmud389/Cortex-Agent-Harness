@@ -7,6 +7,7 @@ import {
   getInstaboxMachine,
   getInstaboxMetrics,
   getInstaboxProcesses,
+  hydrateInstaboxSecretFromFirestore,
   isValidMachineRef,
   listInstaboxMachines,
   listInstaboxPorts,
@@ -26,6 +27,7 @@ export interface InstaboxRouteRequest {
   searchParams: URLSearchParams;
   body: Record<string, unknown>;
   firebaseUser: VerifiedFirebaseUser | null;
+  firebaseIdToken?: string | null;
 }
 
 export interface InstaboxRouteResponse {
@@ -33,6 +35,13 @@ export interface InstaboxRouteResponse {
   status: number;
   data?: unknown;
 }
+
+import {
+  authorizeVmAccess,
+  checkStudioRateLimit,
+  recordStudioAudit,
+  resolveStudioIdentity,
+} from './studioSecurity.ts';
 
 const LIFECYCLE_ACTIONS = new Set(['wake', 'start', 'stop', 'suspend', 'resume']);
 const DESKTOP_ACTIONS = new Set(['status', 'install', 'start', 'stop']);
@@ -66,7 +75,40 @@ export async function handleInstaboxRoute(
     return { handled: false, status: 404 };
   }
 
-  const ownerUid = firebaseUser?.uid ?? null;
+  const identity = resolveStudioIdentity(firebaseUser, 'firebase');
+  if (!identity) {
+    return {
+      handled: true,
+      status: 401,
+      data: { ok: false, error: 'Sign in with Google before accessing VM controls.' },
+    };
+  }
+  await hydrateInstaboxSecretFromFirestore(identity.uid, req.firebaseIdToken ?? null);
+  const vmAuth = authorizeVmAccess(identity);
+  if (!vmAuth.authorized) {
+    recordStudioAudit({
+      uid: identity.uid,
+      email: identity.email,
+      action: `vm.${method} ${pathname}`,
+      ok: false,
+      detail: vmAuth.reason || 'Unauthorized VM access attempt blocked',
+    });
+    return {
+      handled: true,
+      status: 403,
+      data: { ok: false, error: vmAuth.reason || 'Forbidden: VM access is restricted to authorized users.' },
+    };
+  }
+  const rl = checkStudioRateLimit(identity.uid, method === 'POST' ? 'heavy' : 'standard');
+  if (!rl.allowed) {
+    return {
+      handled: true,
+      status: 429,
+      data: { ok: false, error: `Rate limit exceeded. Retry in ${rl.retryAfterSeconds}s.` },
+    };
+  }
+
+  const ownerUid = identity.uid;
 
   try {
     // 1. Config readiness + live machines list (never leaks API key)
@@ -80,6 +122,7 @@ export async function handleInstaboxRoute(
             ok: true,
             configured: false,
             source: cfg.source,
+            accessScope: vmAuth.accessScope,
             apiBase: cfg.apiBase,
             defaultMachine: cfg.defaultMachine,
             machines: [],
@@ -99,6 +142,7 @@ export async function handleInstaboxRoute(
           ok: listed.ok,
           configured: true,
           source: cfg.source,
+          accessScope: vmAuth.accessScope,
           apiBase: cfg.apiBase,
           defaultMachine: cfg.defaultMachine,
           machines: listed.machines,

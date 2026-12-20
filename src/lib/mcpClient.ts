@@ -65,7 +65,7 @@ export async function callMcpTool<T = Record<string, unknown>>(
   const resp = await callMcpRpc<{
     isError?: boolean;
     structuredContent?: T;
-    content?: Array<{ type: string; text: string }>;
+    content?: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
   }>('tools/call', { name, arguments: args });
 
   if (resp.error) {
@@ -75,24 +75,53 @@ export async function callMcpTool<T = Record<string, unknown>>(
     };
   }
 
+  const imageBlock = resp.result?.content?.find(
+    (c) => c.type === 'image' && typeof c.data === 'string' && c.data.length > 0,
+  );
+  const imgDataUrl = imageBlock
+    ? `data:${imageBlock.mimeType || 'image/png'};base64,${imageBlock.data}`
+    : undefined;
+
   const structured = resp.result?.structuredContent;
   if (structured !== undefined) {
+    if (imgDataUrl && structured && typeof structured === 'object') {
+      const enriched = {
+        ...(structured as Record<string, unknown>),
+        ...(!(structured as Record<string, unknown>)['data_url'] ? { data_url: imgDataUrl } : {}),
+        ...(!(structured as Record<string, unknown>)['screenshot_data_url']
+          ? { screenshot_data_url: imgDataUrl }
+          : {}),
+      };
+      return {
+        isError: Boolean(resp.result?.isError),
+        data: enriched as T,
+      };
+    }
     return {
       isError: Boolean(resp.result?.isError),
       data: structured,
     };
   }
 
-  const rawText = resp.result?.content?.[0]?.text || '{}';
+  const textBlock = resp.result?.content?.find((c) => c.type === 'text' && typeof c.text === 'string');
+  const rawText = textBlock?.text || '{}';
   try {
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    if (imgDataUrl) {
+      if (!parsed['data_url']) parsed['data_url'] = imgDataUrl;
+      if (!parsed['screenshot_data_url']) parsed['screenshot_data_url'] = imgDataUrl;
+    }
     return {
       isError: Boolean(resp.result?.isError),
-      data: JSON.parse(rawText) as T,
+      data: parsed as T,
     };
   } catch {
     return {
       isError: Boolean(resp.result?.isError),
-      data: { raw: rawText } as T,
+      data: {
+        raw: rawText,
+        ...(imgDataUrl ? { data_url: imgDataUrl, screenshot_data_url: imgDataUrl } : {}),
+      } as T,
     };
   }
 }

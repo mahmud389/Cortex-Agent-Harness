@@ -22,12 +22,21 @@ import {
 } from './customMcpClient.ts';
 import { getAppUrl, getRedirectUri, STATE_COOKIE_NAME } from './oauthHelpers.ts';
 import type { VerifiedFirebaseUser } from './firebaseAuth.ts';
+import {
+  firestoreDeleteUserSecret,
+  firestoreSetUserSecret,
+} from './firestoreRest.ts';
+import {
+  hydrateInstaboxSecretFromFirestore,
+  verifyInstaboxApiKey,
+} from './instaboxClient.ts';
 
 export interface CustomMcpRouteRequest {
   pathname: string;
   method: string;
   body: Record<string, unknown>;
   firebaseUser: VerifiedFirebaseUser | null;
+  firebaseIdToken?: string | null;
   baseUrl: string;
 }
 
@@ -141,6 +150,7 @@ export async function handleCustomMcpRoute(req: CustomMcpRouteRequest): Promise<
 
   // Per-user catalog API key routes: /api/connections/providers & /api/connections/providers/:id
   if (pathname === '/api/connections/providers' && method === 'GET') {
+    await hydrateInstaboxSecretFromFirestore(firebaseUser?.uid ?? null, req.firebaseIdToken ?? null);
     return {
       handled: true,
       status: 200,
@@ -158,6 +168,9 @@ export async function handleCustomMcpRoute(req: CustomMcpRouteRequest): Promise<
     }
     if (method === 'DELETE') {
       deleteCatalogProviderSecret(firebaseUser.uid, providerId);
+      if (req.firebaseIdToken) {
+        await firestoreDeleteUserSecret(firebaseUser.uid, providerId, req.firebaseIdToken);
+      }
       return { handled: true, status: 200, data: { ok: true, providers: listCatalogProviderSecrets(firebaseUser.uid) } };
     }
     if (method === 'POST') {
@@ -165,11 +178,34 @@ export async function handleCustomMcpRoute(req: CustomMcpRouteRequest): Promise<
       if (!token || token.length < 4) {
         return { handled: true, status: 400, data: { error: 'Enter a valid API key, token, or connection string.' } };
       }
+      let extraMachines: unknown[] | undefined;
+      if (providerId === 'instabox') {
+        const verified = await verifyInstaboxApiKey(token);
+        if (!verified.ok) {
+          return {
+            handled: true,
+            status: verified.status === 401 || verified.status === 403 ? 401 : 400,
+            data: { ok: false, error: verified.error || 'InstaBox rejected this API key.' },
+          };
+        }
+        extraMachines = verified.machines;
+      }
       const saved = saveCatalogProviderSecret(firebaseUser.uid, providerId, token);
+      let firestorePersisted = false;
+      if (req.firebaseIdToken && token.length >= 10 && token.length <= 512) {
+        const fsRes = await firestoreSetUserSecret(firebaseUser.uid, providerId, token, req.firebaseIdToken);
+        firestorePersisted = fsRes.ok;
+      }
       return {
         handled: true,
         status: 200,
-        data: { ok: true, saved, providers: listCatalogProviderSecrets(firebaseUser.uid) },
+        data: {
+          ok: true,
+          saved,
+          firestorePersisted,
+          ...(extraMachines !== undefined ? { machines: extraMachines, source: 'user_secret' } : {}),
+          providers: listCatalogProviderSecrets(firebaseUser.uid),
+        },
       };
     }
   }

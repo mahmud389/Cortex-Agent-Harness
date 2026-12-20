@@ -228,6 +228,7 @@ function mapModuleToDomain(moduleName: string, toolName: string): CortexDomainId
     case 'framework_intelligence':
       return 'project_intelligence';
     case 'studio':
+    case 'cortex_studio':
     case 'debugging':
     case 'templates_design':
       return 'code_engineering';
@@ -361,13 +362,8 @@ export function discoverToolsV4(filter: DiscoverToolsFilter = {}) {
       return false;
     }
     if (!q) return true;
-    return (
-      t.name.toLowerCase().includes(q) ||
-      t.description.toLowerCase().includes(q) ||
-      t.domain.toLowerCase().includes(q) ||
-      t.module.toLowerCase().includes(q) ||
-      t.permission.toLowerCase().includes(q)
-    );
+    const hay = `${t.name} ${t.description} ${t.domain} ${t.module} ${t.permission}`.toLowerCase();
+    return q.split(/\s+/).filter(Boolean).every((tok) => hay.includes(tok));
   });
 
   const domainCounts: Record<string, number> = {};

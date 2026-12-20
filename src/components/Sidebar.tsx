@@ -1,6 +1,7 @@
 import {
   Activity,
   Bot,
+  Code2,
   Compass,
   Cpu,
   FolderOpen,
@@ -49,6 +50,7 @@ const NAV_GROUPS: Array<{
     title: 'Workspace',
     items: [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+      { id: 'studio', label: 'Cortex Studio', icon: Code2 },
       { id: 'hub', label: 'Projects & MCP Hub', icon: Server },
       { id: 'terminal', label: 'Sandbox Studio', icon: Terminal },
       { id: 'vm', label: 'VM Studio', icon: Monitor },

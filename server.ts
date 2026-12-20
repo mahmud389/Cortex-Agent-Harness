@@ -30,7 +30,7 @@ import {
 } from './server/oauthHelpers.ts';
 import { executeMcpToolCall, handleJsonRpcMessage } from './server/mcpRouter.ts';
 import { verifyFirebaseBearerToken } from './server/firebaseAuth.ts';
-import { verifyPersonalBearerToken } from './server/oauthHelpers.ts';
+import { verifyPersonalBearerToken, verifyPkceAccessToken } from './server/oauthHelpers.ts';
 import { EXTERNAL_MCPS, PRIMARY_MCPS } from './server/registry.ts';
 import { handleCortex4Route } from './server/cortex4Routes.ts';
 import {
@@ -61,6 +61,9 @@ import {
 } from './server/projectSeal.ts';
 import { handleSandboxRoute } from './server/sandboxRoutes.ts';
 import { handleInstaboxRoute } from './server/instaboxRoutes.ts';
+import { handleStudioRoute } from './server/studioRoutes.ts';
+import { hydrateInstaboxSecretFromFirestore } from './server/instaboxClient.ts';
+import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from './server/browserWorker.ts';
 
 dotenv.config();
 
@@ -98,40 +101,72 @@ function extractRawBearer(header: string | undefined): string | null {
 }
 
 app.get('/api/mcp', async (req, res) => {
-  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
-  const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
+  const authHeader = req.headers.authorization;
+  const pkceClaims = verifyPkceAccessToken(authHeader);
+  const firebaseUser = pkceClaims ? null : await verifyFirebaseBearerToken(authHeader);
+  const bearerMeta = pkceClaims || firebaseUser ? null : verifyPersonalBearerToken(authHeader);
   const cookieSessionId = (req.cookies?.[SESSION_COOKIE_NAME] as string | undefined) ?? null;
   const googleAccessToken =
     typeof req.headers['x-google-access-token'] === 'string'
       ? req.headers['x-google-access-token'].trim() || null
       : null;
+  const resolvedUser =
+    firebaseUser ??
+    (pkceClaims?.uid
+      ? { uid: pkceClaims.uid, email: pkceClaims.email, name: null, emailVerified: true }
+      : bearerMeta?.ownerUid
+        ? { uid: bearerMeta.ownerUid, email: bearerMeta.ownerEmail ?? null, name: null, emailVerified: true }
+        : null);
   const status = await executeMcpToolCall('cortex.get_platform_status', {}, {
-    source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'http-get',
-    firebaseUser,
+    source: pkceClaims
+      ? 'pkce-oauth-client'
+      : firebaseUser
+        ? 'firebase-auth'
+        : bearerMeta
+          ? 'bearer-mcp-client'
+          : 'http-get',
+    firebaseUser: resolvedUser,
     bearerTokenLabel: bearerMeta?.label ?? null,
+    pkceClaims,
     cookieSessionId,
     baseUrl: getRequestBaseUrl(req),
-    firebaseIdToken: firebaseUser ? extractRawBearer(req.headers.authorization) : null,
+    firebaseIdToken: firebaseUser ? extractRawBearer(authHeader) : null,
     googleAccessToken,
   });
   res.json(status.data);
 });
 
 app.post('/api/mcp', async (req, res) => {
-  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
-  const bearerMeta = verifyPersonalBearerToken(req.headers.authorization);
+  const authHeader = req.headers.authorization;
+  const pkceClaims = verifyPkceAccessToken(authHeader);
+  const firebaseUser = pkceClaims ? null : await verifyFirebaseBearerToken(authHeader);
+  const bearerMeta = pkceClaims || firebaseUser ? null : verifyPersonalBearerToken(authHeader);
   const cookieSessionId = (req.cookies?.[SESSION_COOKIE_NAME] as string | undefined) ?? null;
   const googleAccessToken =
     typeof req.headers['x-google-access-token'] === 'string'
       ? req.headers['x-google-access-token'].trim() || null
       : null;
+  const resolvedUser =
+    firebaseUser ??
+    (pkceClaims?.uid
+      ? { uid: pkceClaims.uid, email: pkceClaims.email, name: null, emailVerified: true }
+      : bearerMeta?.ownerUid
+        ? { uid: bearerMeta.ownerUid, email: bearerMeta.ownerEmail ?? null, name: null, emailVerified: true }
+        : null);
   const result = await handleJsonRpcMessage(req.body || {}, {
-    source: firebaseUser ? 'firebase-auth' : bearerMeta ? 'bearer-mcp-client' : 'cortex-ui',
-    firebaseUser,
+    source: pkceClaims
+      ? 'pkce-oauth-client'
+      : firebaseUser
+        ? 'firebase-auth'
+        : bearerMeta
+          ? 'bearer-mcp-client'
+          : 'cortex-ui',
+    firebaseUser: resolvedUser,
     bearerTokenLabel: bearerMeta?.label ?? null,
+    pkceClaims,
     cookieSessionId,
     baseUrl: getRequestBaseUrl(req),
-    firebaseIdToken: firebaseUser ? extractRawBearer(req.headers.authorization) : null,
+    firebaseIdToken: firebaseUser ? extractRawBearer(authHeader) : null,
     googleAccessToken,
   });
   res.json(result);
@@ -149,6 +184,10 @@ app.get('/api/env/readiness', (_req, res) => {
 // Connection status & verification
 app.get('/api/connections', async (req, res) => {
   const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
+  if (firebaseUser?.uid && rawFbToken) {
+    await hydrateInstaboxSecretFromFirestore(firebaseUser.uid, rawFbToken);
+  }
   res.json({
     primary_mcps: PRIMARY_MCPS,
     external_mcp_count: EXTERNAL_MCPS.length,
@@ -439,14 +478,18 @@ app.get('/api/tokens', (_req, res) => {
   res.json({ tokens: listBearerTokens() });
 });
 
-app.post('/api/tokens', (req, res) => {
+app.post('/api/tokens', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const label = typeof req.body?.label === 'string' ? req.body.label : 'MCP Client';
   const clientRaw = typeof req.body?.client === 'string' ? req.body.client : 'Claude';
   const allowedClients = ['Claude', 'Gemini', 'ChatGPT', 'Custom'] as const;
   const client = allowedClients.includes(clientRaw as (typeof allowedClients)[number])
     ? (clientRaw as (typeof allowedClients)[number])
     : 'Custom';
-  const created = createBearerToken(label, client);
+  const created = createBearerToken(label, client, {
+    uid: firebaseUser?.uid ?? null,
+    email: firebaseUser?.email ?? null,
+  });
   recordActivityEvent({
     source: 'token-vault',
     tool: 'create_mcp_token',
@@ -723,10 +766,43 @@ app.delete('/api/projects/:id', async (req, res) => {
   });
 });
 
+// Browser Lab & Worker execution route (parity with api/router.ts)
+app.post('/api/browser/execute', async (req, res) => {
+  try {
+    const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
+    if (firebaseUser?.uid && rawFbToken) {
+      await hydrateInstaboxSecretFromFirestore(firebaseUser.uid, rawFbToken);
+    }
+    const body =
+      req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const tool = typeof body['tool'] === 'string' ? body['tool'].trim() : '';
+    const args =
+      body['args'] && typeof body['args'] === 'object'
+        ? (body['args'] as Record<string, unknown>)
+        : {};
+    const ownerUid =
+      firebaseUser?.uid ?? (typeof body['owner_uid'] === 'string' ? body['owner_uid'] : null);
+    if (!tool || !BROWSER_WORKER_TOOLS.has(tool)) {
+      res.status(400).json({ ok: false, error: `Unknown browser tool "${tool}".` });
+      return;
+    }
+    const outcome = await handleBrowserWorkerTool(tool, args, ownerUid, {
+      skipRemoteRedirect: true,
+    });
+    res.status(outcome.ok ? 200 : 502).json(outcome);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Browser execution failed' });
+  }
+});
+
 // Custom MCP & catalog provider key routes (shared handler with api/router.ts)
 app.all(/^\/api\/(?:custom-mcps|connections\/providers)(?:\/.*)?$/, async (req, res) => {
   try {
     const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
     const parsed = new URL(req.originalUrl || req.url, 'http://localhost');
     const body =
       req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
@@ -737,6 +813,7 @@ app.all(/^\/api\/(?:custom-mcps|connections\/providers)(?:\/.*)?$/, async (req, 
       method: req.method.toUpperCase(),
       body,
       firebaseUser,
+      firebaseIdToken: rawFbToken,
       baseUrl: getRequestBaseUrl(req),
     });
     if (cmcp.setCookie) {
@@ -767,6 +844,9 @@ app.all(/^\/api\/sandbox\/.+/, async (req, res) => {
       firebaseUser,
       firebaseIdToken: rawFbToken,
     });
+    if (sbx.setCookie) {
+      res.setHeader('Set-Cookie', sbx.setCookie);
+    }
     if (sbx.rawBuffer) {
       res.status(sbx.status);
       res.setHeader('Content-Type', sbx.contentType || 'application/octet-stream');
@@ -784,6 +864,7 @@ app.all(/^\/api\/sandbox\/.+/, async (req, res) => {
 app.all(/^\/api\/instabox\/.+/, async (req, res) => {
   try {
     const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
     const parsed = new URL(req.originalUrl || req.url, 'http://localhost');
     const body =
       req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
@@ -795,6 +876,7 @@ app.all(/^\/api\/instabox\/.+/, async (req, res) => {
       searchParams: parsed.searchParams,
       body,
       firebaseUser,
+      firebaseIdToken: rawFbToken,
     });
     res.status(ibx.status).json(ibx.data ?? {});
   } catch (err) {
@@ -821,6 +903,42 @@ app.all(/^\/api\/v4\/.+/, async (req, res) => {
     res.status(v4.status).json(v4.data ?? {});
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected Cortex 4.0 error' });
+  }
+});
+
+// Cortex Studio Cloud IDE & Shared Persistent Workspace routes
+app.all(/^\/api\/studio(?:\/.*)?$/, async (req, res) => {
+  try {
+    const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
+    const parsed = new URL(req.originalUrl || req.url, 'http://localhost');
+    const body =
+      req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const st = await handleStudioRoute({
+      pathname: parsed.pathname.replace(/\/+$/, '') || '/',
+      method: req.method.toUpperCase(),
+      searchParams: parsed.searchParams,
+      body,
+      baseUrl: getRequestBaseUrl(req),
+      firebaseUser,
+      firebaseIdToken: rawFbToken,
+      cookieSessionId: (req.cookies?.[SESSION_COOKIE_NAME] as string | undefined) ?? null,
+      cookieHeader: req.headers.cookie,
+    });
+    if (st.setCookie) {
+      res.setHeader('Set-Cookie', st.setCookie);
+    }
+    if (st.rawBuffer) {
+      res.status(st.status);
+      res.setHeader('Content-Type', st.contentType || 'application/octet-stream');
+      res.end(st.rawBuffer);
+      return;
+    }
+    res.status(st.status).json(st.data ?? {});
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unexpected Cortex Studio error' });
   }
 });
 

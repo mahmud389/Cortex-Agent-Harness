@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Browser, BrowserContext, Page } from 'playwright';
+import { isVmBrowserAvailable, runVmChromiumTool } from './vmBrowser.ts';
 
 export const MAX_SCREENSHOT_COUNT = 20;
 export const DEFAULT_SCREENSHOT_COUNT = 3;
@@ -438,7 +439,12 @@ export async function handleBrowserWorkerTool(
     }
   }
 
-  // 2. Built-in REAL Playwright + Chromium engine (runs locally on Google AI Studio)
+  // 2. User's connected InstaBox VM Chromium (priority when personal/workspace VM key is configured)
+  if (isVmBrowserAvailable(ownerUid)) {
+    return runVmChromiumTool(toolName, args, ownerUid);
+  }
+
+  // 3. Built-in REAL Playwright + Chromium engine (runs locally when no VM is connected)
   const browser = await getChromiumBrowser();
   if (!browser) {
     // 3. Running on Vercel Hobby (no Chromium binary): auto-redirect to AI Studio's live Chromium endpoint
@@ -798,9 +804,31 @@ export async function handleBrowserWorkerTool(
         text_preview: (document.body?.innerText || '').trim().slice(0, 2000),
         html_bytes: document.documentElement.outerHTML.length,
       }));
+      let shotB64 = '';
+      if (toolName === 'playwright_navigate_and_inspect' && args['capture_screenshot'] !== false) {
+        try {
+          const buf = await session.page.screenshot({ type: 'png', fullPage: false });
+          shotB64 = buf.toString('base64');
+        } catch {
+          // ignore screenshot error
+        }
+      }
       return {
         ok: true,
-        data: { live: true, engine: 'real_chromium', chromium_version: chromiumVersion, session_id: session.id, ...snapshot },
+        data: {
+          live: true,
+          engine: 'real_chromium',
+          chromium_version: chromiumVersion,
+          session_id: session.id,
+          ...snapshot,
+          ...(shotB64
+            ? {
+                mimeType: 'image/png',
+                base64: shotB64,
+                screenshot_data_url: `data:image/png;base64,${shotB64}`,
+              }
+            : {}),
+        },
         summary: `Inspected rendered DOM of ${snapshot.url} (${snapshot.element_count} elements)`,
       };
     }

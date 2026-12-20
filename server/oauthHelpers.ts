@@ -51,6 +51,8 @@ export interface McpBearerToken {
   client: 'Claude' | 'Gemini' | 'ChatGPT' | 'Custom';
   prefix: string;
   tokenHash: string;
+  ownerUid?: string | null;
+  ownerEmail?: string | null;
   createdAt: string;
 }
 
@@ -857,12 +859,15 @@ export function getEnvReadiness(): Array<{
     { key: 'INSTABOX_API_KEY', configured: check('INSTABOX_API_KEY'), required: false, category: 'Cloud VM', note: 'InstaBox API key (ibk_...) enabling full VM terminal, desktop, browser & computer use' },
     { key: 'INSTABOX_DEFAULT_MACHINE', configured: check('INSTABOX_DEFAULT_MACHINE'), required: false, category: 'Cloud VM', note: 'Optional default VM ID (m_...) or sandbox name; auto-selects first VM if unset' },
     { key: 'INSTABOX_API_BASE', configured: check('INSTABOX_API_BASE'), required: false, category: 'Cloud VM', note: 'Optional API base URL (defaults to https://api.instabox.sh)' },
+    { key: 'INSTABOX_ALLOWED_EMAILS', configured: check('INSTABOX_ALLOWED_EMAILS'), required: false, category: 'Cloud VM', note: 'Comma-separated emails authorized to use shared server INSTABOX_API_KEY' },
+    { key: 'INSTABOX_OWNER_UID', configured: check('INSTABOX_OWNER_UID'), required: false, category: 'Cloud VM', note: 'Optional Firebase UID of primary shared VM owner' },
   ];
 }
 
 export function createBearerToken(
   label: string,
   client: 'Claude' | 'Gemini' | 'ChatGPT' | 'Custom',
+  owner?: { uid?: string | null; email?: string | null },
 ): { meta: Omit<McpBearerToken, 'tokenHash'>; plaintext: string } {
   const raw = `ctx_mcp_${crypto.randomBytes(24).toString('base64url')}`;
   const entry: McpBearerToken = {
@@ -871,6 +876,8 @@ export function createBearerToken(
     client,
     prefix: `${raw.slice(0, 12)}•••`,
     tokenHash: sha256Hex(raw),
+    ownerUid: owner?.uid ?? null,
+    ownerEmail: owner?.email ?? null,
     createdAt: new Date().toISOString(),
   };
   bearerTokens.unshift(entry);
@@ -880,6 +887,8 @@ export function createBearerToken(
       label: entry.label,
       client: entry.client,
       prefix: entry.prefix,
+      ownerUid: entry.ownerUid,
+      ownerEmail: entry.ownerEmail,
       createdAt: entry.createdAt,
     },
     plaintext: raw,

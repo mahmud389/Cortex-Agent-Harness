@@ -356,6 +356,121 @@ export async function firestoreGetUserCollectionSummary(
   }
 }
 
+export async function firestoreGetUserSecret(
+  ownerUid: string,
+  providerId: string,
+  firebaseIdToken: string,
+): Promise<{ ok: boolean; value: string | null; error?: string }> {
+  if (!isValidFirestoreId(ownerUid) || !isValidFirestoreId(providerId)) {
+    return { ok: false, value: null, error: 'Invalid secret path ID.' };
+  }
+  const base = getDocumentsBaseUrl();
+  const { apiKey } = resolveFirestoreTarget();
+  if (!base || !firebaseIdToken) {
+    return { ok: false, value: null, error: 'Missing Firestore config or Firebase ID token.' };
+  }
+  const url = `${base}/users/${encodeURIComponent(ownerUid)}/secrets/${encodeURIComponent(providerId)}${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''}`;
+  try {
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${firebaseIdToken}` },
+    });
+    if (resp.status === 404) {
+      return { ok: true, value: null };
+    }
+    if (!resp.ok) {
+      return { ok: false, value: null, error: `Firestore secret HTTP ${resp.status}` };
+    }
+    const doc = (await resp.json()) as { fields?: Record<string, FsValue> };
+    const value = doc.fields?.['value']?.stringValue;
+    return { ok: true, value: typeof value === 'string' && value.trim() ? value.trim() : null };
+  } catch (err) {
+    return {
+      ok: false,
+      value: null,
+      error: err instanceof Error ? err.message : 'Firestore secret read failed.',
+    };
+  }
+}
+
+export async function firestoreSetUserSecret(
+  ownerUid: string,
+  providerId: string,
+  value: string,
+  firebaseIdToken: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isValidFirestoreId(ownerUid) || !isValidFirestoreId(providerId)) {
+    return { ok: false, error: 'Invalid secret path ID.' };
+  }
+  const clean = value.trim();
+  if (clean.length < 10 || clean.length > 512) {
+    return { ok: false, error: 'Secret length must be between 10 and 512 characters.' };
+  }
+  const base = getDocumentsBaseUrl();
+  const { apiKey } = resolveFirestoreTarget();
+  if (!base || !firebaseIdToken) {
+    return { ok: false, error: 'Missing Firestore config or Firebase ID token.' };
+  }
+  const url = `${base}/users/${encodeURIComponent(ownerUid)}/secrets/${encodeURIComponent(providerId)}${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''}`;
+  try {
+    const resp = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${firebaseIdToken}`,
+      },
+      body: JSON.stringify({
+        fields: {
+          ownerId: { stringValue: ownerUid },
+          provider: { stringValue: providerId },
+          value: { stringValue: clean },
+          updatedAt: { stringValue: new Date().toISOString() },
+        },
+      }),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: `Firestore secret write HTTP ${resp.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Firestore secret write failed.',
+    };
+  }
+}
+
+export async function firestoreDeleteUserSecret(
+  ownerUid: string,
+  providerId: string,
+  firebaseIdToken: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isValidFirestoreId(ownerUid) || !isValidFirestoreId(providerId)) {
+    return { ok: false, error: 'Invalid secret path ID.' };
+  }
+  const base = getDocumentsBaseUrl();
+  const { apiKey } = resolveFirestoreTarget();
+  if (!base || !firebaseIdToken) {
+    return { ok: false, error: 'Missing Firestore config or Firebase ID token.' };
+  }
+  const url = `${base}/users/${encodeURIComponent(ownerUid)}/secrets/${encodeURIComponent(providerId)}${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''}`;
+  try {
+    const resp = await fetch(url, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${firebaseIdToken}` },
+    });
+    if (!resp.ok && resp.status !== 404) {
+      return { ok: false, error: `Firestore secret delete HTTP ${resp.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Firestore secret delete failed.',
+    };
+  }
+}
+
 export function getFirestoreTargetInfo() {
   const { projectId, databaseId, apiKey } = resolveFirestoreTarget();
   return {

@@ -5,17 +5,21 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileCode2,
   Film,
   Folder,
   Image as ImageIcon,
+  KeyRound,
   Music,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Server,
   Share2,
+  Square,
   Terminal as TerminalIcon,
   Trash2,
   Upload,
@@ -23,7 +27,7 @@ import {
 import type { DisposableProject, WorkspaceFile } from '../types/cortex';
 import { callMcpTool } from '../lib/mcpClient';
 import { useFirebaseAuth } from '../context/FirebaseContext';
-import { saveDisposableProjectDoc } from '../lib/firestoreSync';
+import { saveDisposableProjectDoc, saveUserSecret } from '../lib/firestoreSync';
 
 interface TerminalViewProps {
   files: WorkspaceFile[];
@@ -35,6 +39,8 @@ interface TerminalViewProps {
 
 interface SandboxCapabilities {
   available: boolean;
+  executionTarget?: 'instabox_vm' | 'local_container';
+  machineId?: string;
   platform: string;
   arch: string;
   python: { available: boolean; version: string | null; command: string | null };
@@ -219,6 +225,17 @@ export function TerminalView({
   const [exportTtl, setExportTtl] = useState(60);
   const [exportedUrl, setExportedUrl] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [previewToken, setPreviewToken] = useState<string | null>(null);
+  const [previewPort, setPreviewPort] = useState<number | null>(null);
+  const [previewNonce, setPreviewNonce] = useState(1);
+  const [localSrcDoc, setLocalSrcDoc] = useState<string | null>(null);
+  const [showVmConnect, setShowVmConnect] = useState(false);
+  const [vmKeyInput, setVmKeyInput] = useState('');
+  const [vmKeySaving, setVmKeySaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -229,6 +246,20 @@ export function TerminalView({
     if (fbToken) h['Authorization'] = `Bearer ${fbToken}`;
     return h;
   }, [getFreshIdToken]);
+
+  const loadCapabilities = useCallback(async (refresh = false) => {
+    try {
+      const headers = await authHeaders(false);
+      const r = await fetch(`/api/sandbox/capabilities${refresh ? '?refresh=1' : ''}`, { headers });
+      const d = (await r.json()) as SandboxCapabilities;
+      setCaps(d);
+      if (d.python?.available) setExecMode((prev) => (prev === 'shell' ? prev : 'python'));
+      else if (d.node?.available) setExecMode((prev) => (prev === 'shell' ? prev : 'node'));
+      return d;
+    } catch {
+      return null;
+    }
+  }, [authHeaders]);
 
   const initSession = useCallback(
     async (opts?: { project?: DisposableProject | null; fresh?: boolean }) => {
@@ -267,15 +298,8 @@ export function TerminalView({
   );
 
   useEffect(() => {
-    fetch('/api/sandbox/capabilities')
-      .then((r) => r.json())
-      .then((d: SandboxCapabilities) => {
-        setCaps(d);
-        if (d.python?.available) setExecMode('python');
-        else if (d.node?.available) setExecMode('node');
-      })
-      .catch(() => null);
-  }, []);
+    void loadCapabilities();
+  }, [loadCapabilities]);
 
   useEffect(() => {
     if (initialProject) {
@@ -327,9 +351,8 @@ export function TerminalView({
       return;
     }
     if (cmd === 'capabilities') {
-      const res = await fetch('/api/sandbox/capabilities?refresh=1').then((r) => r.json());
-      setCaps(res as SandboxCapabilities);
-      appendLog({ mode: 'shell', title: cmd, ok: true, exitCode: 0, durationMs: 5, stderr: '', stdout: JSON.stringify(res, null, 2) });
+      const res = await loadCapabilities(true);
+      appendLog({ mode: 'shell', title: cmd, ok: Boolean(res), exitCode: res ? 0 : 1, durationMs: 5, stderr: '', stdout: JSON.stringify(res, null, 2) });
       return;
     }
     if (cmd === 'git status') {
@@ -434,6 +457,10 @@ export function TerminalView({
         stderr: data.error || data.stderr || '',
         artifacts: data.artifacts,
       });
+      if (previewOpen) {
+        if (previewUrl) setPreviewNonce((n) => n + 1);
+        else void loadLocalPreviewHtml();
+      }
     } catch (err) {
       appendLog({
         mode: 'python',
@@ -446,6 +473,109 @@ export function TerminalView({
       });
     } finally {
       setRunning(false);
+    }
+  };
+
+  const loadLocalPreviewHtml = useCallback(async () => {
+    if (!sessionId) return;
+    const headers = await authHeaders(false);
+    const resp = await fetch(`/api/sandbox/sessions/${encodeURIComponent(sessionId)}/file?path=index.html`, { headers });
+    if (resp.ok) {
+      const d = (await resp.json()) as { content?: string };
+      if (typeof d.content === 'string') {
+        setLocalSrcDoc(d.content);
+        return;
+      }
+    }
+    setLocalSrcDoc(
+      `<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#0a0a0a;color:#e5e5e5;padding:24px"><h3>Sandbox Workspace</h3><p>Create or generate an <code>index.html</code> file (or connect your personal InstaBox VM key for live Python/Node server previews).</p></body></html>`,
+    );
+  }, [authHeaders, sessionId]);
+
+  const handleStartPreview = async () => {
+    if (!sessionId) return;
+    setPreviewBusy(true);
+    setNotice(null);
+    try {
+      if (caps?.executionTarget === 'instabox_vm') {
+        const headers = await authHeaders(true);
+        const resp = await fetch(`/api/sandbox/sessions/${encodeURIComponent(sessionId)}/preview/start`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({}),
+        });
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          id?: string;
+          token?: string;
+          port?: number;
+          previewPath?: string;
+          error?: string;
+        };
+        if (resp.ok && data.ok && data.previewPath) {
+          setPreviewUrl(data.previewPath);
+          setPreviewId(data.id || null);
+          setPreviewToken(data.token || null);
+          setPreviewPort(data.port ?? null);
+          setLocalSrcDoc(null);
+          setPreviewNonce((n) => n + 1);
+          setPreviewOpen(true);
+          return;
+        }
+        setNotice(data.error || 'Could not start VM live preview.');
+        return;
+      }
+      await loadLocalPreviewHtml();
+      setPreviewUrl(null);
+      setPreviewOpen(true);
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const handleStopPreview = async () => {
+    setPreviewOpen(false);
+    if (sessionId && previewId && caps?.executionTarget === 'instabox_vm') {
+      const headers = await authHeaders(true);
+      await fetch(`/api/sandbox/sessions/${encodeURIComponent(sessionId)}/preview/stop`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ previewId, token: previewToken }),
+      }).catch(() => null);
+    }
+    setPreviewUrl(null);
+    setPreviewId(null);
+    setPreviewToken(null);
+    setPreviewPort(null);
+  };
+
+  const handleConnectVmKey = async () => {
+    const clean = vmKeyInput.trim();
+    if (!clean) return;
+    setVmKeySaving(true);
+    setNotice(null);
+    try {
+      const headers = await authHeaders(true);
+      const resp = await fetch('/api/connections/providers/instabox', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ token: clean }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; error?: string; machines?: unknown[] };
+      if (!resp.ok || !data.ok) {
+        setNotice(data.error || 'Could not validate InstaBox API key.');
+        return;
+      }
+      if (user) {
+        void saveUserSecret(user.uid, 'instabox', clean);
+      }
+      setVmKeyInput('');
+      setShowVmConnect(false);
+      await loadCapabilities(true);
+      await initSession({ fresh: true });
+      setNotice('Connected personal InstaBox VM. Python 3, Node.js, and Live Preview now execute on your VM.');
+    } finally {
+      setVmKeySaving(false);
     }
   };
 
@@ -481,6 +611,10 @@ export function TerminalView({
         stderr: data.error || data.stderr || '',
         artifacts: data.artifacts,
       });
+      if (previewOpen) {
+        if (previewUrl) setPreviewNonce((n) => n + 1);
+        else void loadLocalPreviewHtml();
+      }
     } catch (err) {
       appendLog({
         mode: 'node',
@@ -708,16 +842,17 @@ export function TerminalView({
                 <Folder size={12} />
                 {sessionId || 'initializing...'}
               </span>
+              <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-black dark:text-neutral-200">
+                <Server size={11} />
+                {caps?.executionTarget === 'instabox_vm'
+                  ? `Connected VM (${caps.machineId ? caps.machineId.slice(0, 10) : 'InstaBox'})`
+                  : 'Local Container'}
+              </span>
               <span className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-black dark:text-neutral-200">
                 {caps?.node.available ? `Node ${caps.node.version || 'ready'}` : 'Node unavailable'}
               </span>
               <span className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-neutral-500">
                 {caps?.python.available ? caps.python.version || 'Python ready' : 'Python unavailable'}
-              </span>
-              <span className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-neutral-500">
-                {caps?.ffmpeg.available
-                  ? 'ffmpeg + ffprobe ready'
-                  : 'Built-in media header parser'}
               </span>
               <span className="px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-800 text-neutral-500 tabular-nums">
                 {sessionFiles.length} files
@@ -725,7 +860,30 @@ export function TerminalView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {caps?.executionTarget !== 'instabox_vm' && (
+              <button
+                type="button"
+                onClick={() => setShowVmConnect((v) => !v)}
+                className="h-8 px-3 rounded-md border border-neutral-200 dark:border-neutral-800 text-xs text-black dark:text-white inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <KeyRound size={12} />
+                Connect VM Key
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={previewBusy || !sessionId}
+              onClick={() => (previewOpen ? void handleStopPreview() : void handleStartPreview())}
+              className={`h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                previewOpen
+                  ? 'bg-black dark:bg-white text-white dark:text-black'
+                  : 'border border-neutral-200 dark:border-neutral-800 text-black dark:text-white hover:border-black dark:hover:border-neutral-500'
+              }`}
+            >
+              {previewBusy ? <RefreshCw size={12} className="animate-spin" /> : previewOpen ? <Square size={11} /> : <Eye size={12} />}
+              {previewBusy ? 'Starting Preview...' : previewOpen ? 'Stop Preview' : 'Live Preview'}
+            </button>
             <button
               type="button"
               onClick={() => void initSession({ fresh: true })}
@@ -744,6 +902,32 @@ export function TerminalView({
             </button>
           </div>
         </div>
+
+        {showVmConnect && caps?.executionTarget !== 'instabox_vm' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleConnectVmKey();
+            }}
+            className="p-3 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex flex-col sm:flex-row gap-2"
+          >
+            <input
+              type="password"
+              value={vmKeyInput}
+              onChange={(e) => setVmKeyInput(e.target.value)}
+              placeholder="Paste personal ibk_... InstaBox key to run Python 3.13 & live server previews on your VM..."
+              autoComplete="off"
+              className="flex-1 h-8 px-3 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 font-mono text-xs text-black dark:text-white focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={vmKeySaving || !vmKeyInput.trim()}
+              className="h-8 px-3.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              {vmKeySaving ? 'Verifying...' : 'Connect VM'}
+            </button>
+          </form>
+        )}
 
         {/* Navigation Tabs */}
         <div className="flex items-center gap-1 border-b border-neutral-200 dark:border-neutral-800">
@@ -785,9 +969,10 @@ export function TerminalView({
           </div>
         )}
 
-        {/* TAB 1: PYTHON & SHELL */}
+        {/* TAB 1: PYTHON & SHELL + LIVE PREVIEW */}
         {tab === 'exec' && (
-          <div className="flex-1 min-h-0 flex flex-col gap-3">
+          <div className={`flex-1 min-h-0 grid gap-3 ${previewOpen ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
+            <div className="min-h-0 flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-800 p-0.5 bg-[#fafafa] dark:bg-[#0a0a0a]">
                 <button
@@ -883,7 +1068,7 @@ export function TerminalView({
                 />
                 <div className="px-3.5 py-2 border-t border-neutral-800 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-mono text-neutral-500 truncate">
-                    cwd: /tmp/cortex-sandbox/{sessionId} · Node.js ESM · stripped env · max 25s
+                    cwd: {caps?.executionTarget === 'instabox_vm' ? `VM /sandbox/${sessionId}` : `/tmp/cortex-sandbox/${sessionId}`} · Node.js · max 25s
                   </span>
                   <button
                     type="button"
@@ -910,8 +1095,8 @@ export function TerminalView({
                 />
                 <div className="px-3.5 py-2 border-t border-neutral-800 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-mono text-neutral-500 truncate">
-                    cwd: /tmp/cortex-sandbox/{sessionId} · stripped env · max 25s
-                    {caps && !caps.python.available ? ' · Python unavailable on this host (use Node.js tab)' : ''}
+                    cwd: {caps?.executionTarget === 'instabox_vm' ? `VM /sandbox/${sessionId}` : `/tmp/cortex-sandbox/${sessionId}`} · max 25s
+                    {caps && !caps.python.available ? ' · Python unavailable on local container (connect VM key or use Node.js)' : ''}
                   </span>
                   <button
                     type="button"
@@ -1017,6 +1202,57 @@ export function TerminalView({
                 </form>
               )}
             </div>
+            </div>
+
+            {previewOpen && (
+              <div className="min-h-0 flex flex-col rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#050505] overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 bg-[#fafafa] dark:bg-[#0a0a0a]">
+                  <span className="text-[11px] font-mono text-black dark:text-neutral-200 truncate">
+                    {previewUrl ? `VM Live Preview · 127.0.0.1:${previewPort}` : 'Sandbox HTML Preview'}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => (previewUrl ? setPreviewNonce((n) => n + 1) : void loadLocalPreviewHtml())}
+                      className="h-6 px-2 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw size={10} /> Reload
+                    </button>
+                    {previewUrl && (
+                      <a
+                        href={previewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-6 px-2 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white inline-flex items-center gap-1"
+                      >
+                        <ExternalLink size={10} /> Open
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleStopPreview()}
+                      className="h-6 px-2 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+                {previewUrl ? (
+                  <iframe
+                    key={`${previewUrl}-${previewNonce}`}
+                    src={`${previewUrl}${previewUrl.includes('?') ? '&' : '?'}_r=${previewNonce}`}
+                    title="Sandbox Live Server Preview"
+                    className="flex-1 w-full bg-white border-0"
+                  />
+                ) : (
+                  <iframe
+                    srcDoc={localSrcDoc || ''}
+                    title="Sandbox Local HTML Preview"
+                    className="flex-1 w-full bg-white border-0"
+                  />
+                )}
+              </div>
+            )}
           </div>
         )}
 

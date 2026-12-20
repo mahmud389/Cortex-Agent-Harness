@@ -112,14 +112,23 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         : firebaseUser
           ? 'firebase-auth'
           : 'bearer-mcp-client',
-      firebaseUser: firebaseUser ?? (pkceClaims?.uid
-        ? {
-            uid: pkceClaims.uid,
-            email: pkceClaims.email,
-            name: null,
-            emailVerified: true,
-          }
-        : null),
+      firebaseUser:
+        firebaseUser ??
+        (pkceClaims?.uid
+          ? {
+              uid: pkceClaims.uid,
+              email: pkceClaims.email,
+              name: null,
+              emailVerified: true,
+            }
+          : bearerMeta?.ownerUid
+            ? {
+                uid: bearerMeta.ownerUid,
+                email: bearerMeta.ownerEmail ?? null,
+                name: null,
+                emailVerified: true,
+              }
+            : null),
       bearerTokenLabel: bearerMeta?.label ?? null,
       pkceClaims,
       cookieSessionId: getCookie(req.headers.cookie, SESSION_COOKIE_NAME),

@@ -1,0 +1,30 @@
+{
+  "name": "cortex-studio-branding",
+  "upstream": {
+    "repository": "https://github.com/gitpod-io/openvscode-server",
+    "tag": "openvscode-server-v1.109.5",
+    "commit": "4ffe2270acdf711bbefecc3e8c79f4b3631640e5",
+    "license": "MIT",
+    "compressedTarballMiB": 73,
+    "reasoning": "OpenVSCode Server provides the native headless browser/server architecture of upstream Code-OSS under the MIT License, without Microsoft proprietary binary restrictions, telemetry, or heavy Electron desktop dependencies."
+  },
+  "product": {
+    "nameShort": "Cortex Studio",
+    "nameLong": "Cortex Studio — AIRCIMPco",
+    "applicationName": "cortex-studio",
+    "dataFolderName": ".cortex-studio",
+    "serverApplicationName": "cortex-studio-server",
+    "serverDataFolderName": ".cortex-studio",
+    "licenseName": "MIT",
+    "licenseUrl": "https://opensource.org/licenses/MIT",
+    "reportIssueUrl": "https://github.com/AIRCIMPco/cortex-studio/issues",
+    "urlProtocol": "cortex-studio",
+    "embedderIdentifier": "cortex-studio",
+    "enableTelemetry": false,
+    "welcomePage": {
+      "title": "Cortex Studio",
+      "subtitle": "AIRCIMPco AI-Native Browser IDE",
+      "poweredByNotice": "Powered by OpenVSCode Server (MIT License)"
+    }
+  }
+}

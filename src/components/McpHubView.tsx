@@ -379,7 +379,8 @@ export function McpHubView({
   };
 
   const handleSaveCatalogProviderKey = async (providerId: string) => {
-    if (!catalogKeyInput.trim()) return;
+    const clean = catalogKeyInput.trim();
+    if (!clean) return;
     setCatalogBusy(true);
     setCatalogTestResult(null);
     try {
@@ -387,15 +388,30 @@ export function McpHubView({
       const resp = await fetch(`/api/connections/providers/${encodeURIComponent(providerId)}`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ token: catalogKeyInput.trim() }),
+        body: JSON.stringify({ token: clean }),
       });
-      const data = (await resp.json()) as { ok?: boolean; error?: string };
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        machines?: Array<{ id: string; name?: string; state?: string }>;
+      };
       if (!resp.ok || !data.ok) {
         setCatalogTestResult({ mcpId: providerId, text: data.error || 'Could not save key.', isError: true });
         return;
       }
+      if (user) {
+        void saveUserSecret(user.uid, providerId, clean);
+      }
       setCatalogKeyInput('');
-      setCatalogTestResult({ mcpId: providerId, text: 'Credential saved for this server session.' });
+      if (providerId === 'instabox') {
+        const count = Array.isArray(data.machines) ? data.machines.length : 0;
+        setCatalogTestResult({
+          mcpId: providerId,
+          text: `Verified personal InstaBox key (${count} VM${count === 1 ? '' : 's'} connected to your account).`,
+        });
+      } else {
+        setCatalogTestResult({ mcpId: providerId, text: 'Personal credential saved to your account.' });
+      }
       onRefresh();
     } finally {
       setCatalogBusy(false);
@@ -407,7 +423,10 @@ export function McpHubView({
     try {
       const headers = await getAuthHeaders(false);
       await fetch(`/api/connections/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE', headers });
-      setCatalogTestResult({ mcpId: providerId, text: 'Disconnected.' });
+      if (user) {
+        void deleteUserSecret(user.uid, providerId);
+      }
+      setCatalogTestResult({ mcpId: providerId, text: 'Disconnected from your account.' });
       onRefresh();
     } finally {
       setCatalogBusy(false);

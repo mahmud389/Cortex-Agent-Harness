@@ -70,6 +70,20 @@ import {
   runSandboxPython,
   writeSandboxFile,
 } from './sandboxEngine.ts';
+import {
+  isVmSandboxAvailable,
+  vmAnalyzeSandboxMedia,
+  vmAttachProjectToSandbox,
+  vmCollectSandboxFilesForProject,
+  vmEnsureSandboxSession,
+  vmGetSandboxCapabilities,
+  vmListSandboxFiles,
+  vmReadSandboxFile,
+  vmRunSandboxCommand,
+  vmRunSandboxNode,
+  vmRunSandboxPython,
+  vmWriteSandboxFile,
+} from './vmSandbox.ts';
 import { handlePlatformTool } from './platformHandlers.ts';
 import {
   buildGithubHeaders,
@@ -91,6 +105,7 @@ import {
   getInstaboxMachine,
   getInstaboxMetrics,
   getInstaboxProcesses,
+  hydrateInstaboxSecretFromFirestore,
   listInstaboxMachines,
   listInstaboxPorts,
   publishInstaboxPort,
@@ -101,6 +116,7 @@ import {
   writeInstaboxFile,
   type InstaboxComputerAction,
 } from './instaboxClient.ts';
+import { executeStudioMcpTool, STUDIO_TOOL_NAMES } from './studioMcpTools.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -219,6 +235,10 @@ function resolveDispatchTarget(mcpId: string, rawTool: string): string | null {
   }
   if (mcpId === 'instabox') {
     if (!tool.startsWith('vm_')) candidates.push(`vm_${tool.replace(/^vm\./, '').replace(/^instabox\./, '')}`);
+  }
+  if (mcpId === 'cortex_studio') {
+    const normalized = tool.startsWith('studio.') ? `studio_${tool.slice('studio.'.length)}` : tool.startsWith('studio_') ? tool : `studio_${tool}`;
+    if (STUDIO_TOOL_NAMES.has(normalized)) return normalized;
   }
 
   for (const cand of candidates) {
@@ -367,7 +387,7 @@ function getEnrichedExternalMcps(onlyPrimary = false, ctx: McpCallContext = { so
       connectionStatus = hasGoogleWorkspace ? 'connected' : 'requires_auth';
     } else if (m.id === 'firebase') {
       connectionStatus = ownerUid ? 'connected' : 'requires_auth';
-    } else if (m.id === 'instabox') {
+    } else if (m.id === 'instabox' || m.id === 'cortex_studio') {
       const ibxCfg = resolveInstaboxConfig(ownerUid);
       userSecretConfigured = ibxCfg.configured;
       connectionStatus = ibxCfg.configured ? 'connected' : 'requires_auth';
@@ -440,6 +460,10 @@ export async function executeMcpToolCall(
     });
     return { ok, isError: !ok, data };
   };
+
+  if (ctx.firebaseUser?.uid && ctx.firebaseIdToken) {
+    await hydrateInstaboxSecretFromFirestore(ctx.firebaseUser.uid, ctx.firebaseIdToken);
+  }
 
   switch (name) {
     case 'cortex4.get_architecture_overview': {
@@ -2563,20 +2587,29 @@ export async function executeMcpToolCall(
 
     case 'cortex.sandbox_capabilities':
     case 'sandbox_capabilities': {
-      const caps = getSandboxCapabilities(Boolean(args['refresh']));
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
+      const caps = useVm
+        ? await vmGetSandboxCapabilities(ownerUid, Boolean(args['refresh']))
+        : getSandboxCapabilities(Boolean(args['refresh']));
       return finish(
         true,
-        caps as unknown as Record<string, unknown>,
-        `Sandbox capabilities: python=${caps.python.available} (${caps.python.version || 'none'}), ffmpeg=${caps.ffmpeg.available}`,
+        {
+          ...(caps as unknown as Record<string, unknown>),
+          executionTarget: useVm ? 'instabox_vm' : 'local_container',
+        },
+        `Sandbox capabilities (${useVm ? 'VM' : 'local'}): python=${caps.python.available} (${caps.python.version || 'none'}), ffmpeg=${caps.ffmpeg.available}`,
       );
     }
 
     case 'cortex.sandbox_run_python':
     case 'sandbox_run_python': {
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
-          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+          : (useVm ? await vmEnsureSandboxSession(ownerUid) : ensureSandboxSession({ ownerUid })).id;
       const code =
         typeof args['code'] === 'string'
           ? args['code']
@@ -2589,17 +2622,20 @@ export async function executeMcpToolCall(
           : typeof args['timeout'] === 'number'
             ? args['timeout']
             : undefined;
-      const result = await runSandboxPython(sessionId, {
+      const opts = {
         code,
         scriptPath: typeof args['script_path'] === 'string' ? args['script_path'] : undefined,
         args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
         timeoutMs,
-      });
+      };
+      const result = useVm
+        ? await vmRunSandboxPython(ownerUid, sessionId, opts)
+        : await runSandboxPython(sessionId, opts);
       return finish(
         result.ok,
-        { session_id: sessionId, ...result },
+        { session_id: sessionId, executionTarget: useVm ? 'instabox_vm' : 'local_container', ...result },
         result.ok
-          ? `Python executed in ${sessionId} (${result.durationMs}ms, ${result.artifacts.length} artifact(s))`
+          ? `Python executed in ${sessionId} (${useVm ? 'VM' : 'local'}, ${result.durationMs}ms, ${result.artifacts.length} artifact(s))`
           : `Python execution failed in ${sessionId}: ${result.error || result.stderr.slice(0, 120) || `exit ${result.exitCode}`}`,
         result.ok ? 'ok' : 'warning',
       );
@@ -2607,10 +2643,12 @@ export async function executeMcpToolCall(
 
     case 'cortex.sandbox_run_node':
     case 'sandbox_run_node': {
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
-          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+          : (useVm ? await vmEnsureSandboxSession(ownerUid) : ensureSandboxSession({ ownerUid })).id;
       const code =
         typeof args['code'] === 'string'
           ? args['code']
@@ -2623,27 +2661,32 @@ export async function executeMcpToolCall(
           : typeof args['timeout'] === 'number'
             ? args['timeout']
             : undefined;
-      const result = await runSandboxNode(sessionId, {
+      const opts = {
         code,
         scriptPath: typeof args['script_path'] === 'string' ? args['script_path'] : undefined,
         args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
         timeoutMs,
-      });
+      };
+      const result = useVm
+        ? await vmRunSandboxNode(ownerUid, sessionId, opts)
+        : await runSandboxNode(sessionId, opts);
       return finish(
         result.ok,
-        { session_id: sessionId, ...result },
+        { session_id: sessionId, executionTarget: useVm ? 'instabox_vm' : 'local_container', ...result },
         result.ok
-          ? `Node.js executed in ${sessionId} (${result.durationMs}ms, ${result.artifacts.length} artifact(s))`
+          ? `Node.js executed in ${sessionId} (${useVm ? 'VM' : 'local'}, ${result.durationMs}ms, ${result.artifacts.length} artifact(s))`
           : `Node.js execution failed in ${sessionId}: ${result.error || result.stderr.slice(0, 120) || `exit ${result.exitCode}`}`,
         result.ok ? 'ok' : 'warning',
       );
     }
 
     case 'run_sandbox_terminal': {
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
-          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+          : (useVm ? await vmEnsureSandboxSession(ownerUid) : ensureSandboxSession({ ownerUid })).id;
       const language = typeof args['language'] === 'string' ? args['language'].toLowerCase().trim() : '';
       const rawCode =
         typeof args['code'] === 'string'
@@ -2665,14 +2708,17 @@ export async function executeMcpToolCall(
             : undefined;
 
       if (language === 'node' || language === 'js' || language === 'javascript') {
-        const result = await runSandboxNode(sessionId, {
+        const opts = {
           code: rawCode || rawCommand,
           args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
           timeoutMs,
-        });
+        };
+        const result = useVm
+          ? await vmRunSandboxNode(ownerUid, sessionId, opts)
+          : await runSandboxNode(sessionId, opts);
         return finish(
           result.ok,
-          { session_id: sessionId, runtime: 'node', ...result },
+          { session_id: sessionId, runtime: 'node', executionTarget: useVm ? 'instabox_vm' : 'local_container', ...result },
           result.ok
             ? `Node.js executed via run_sandbox_terminal in ${sessionId} (${result.durationMs}ms)`
             : `Node.js failed via run_sandbox_terminal: ${result.error || `exit ${result.exitCode}`}`,
@@ -2681,14 +2727,17 @@ export async function executeMcpToolCall(
       }
 
       if (language === 'python' || (rawCode && !rawCommand)) {
-        const result = await runSandboxPython(sessionId, {
+        const opts = {
           code: rawCode || rawCommand,
           args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
           timeoutMs,
-        });
+        };
+        const result = useVm
+          ? await vmRunSandboxPython(ownerUid, sessionId, opts)
+          : await runSandboxPython(sessionId, opts);
         return finish(
           result.ok,
-          { session_id: sessionId, runtime: 'python', ...result },
+          { session_id: sessionId, runtime: 'python', executionTarget: useVm ? 'instabox_vm' : 'local_container', ...result },
           result.ok
             ? `Python executed via run_sandbox_terminal in ${sessionId} (${result.durationMs}ms)`
             : `Python failed via run_sandbox_terminal: ${result.error || `exit ${result.exitCode}`}`,
@@ -2704,10 +2753,12 @@ export async function executeMcpToolCall(
         );
       }
 
-      const result = await runSandboxCommand(sessionId, rawCommand, timeoutMs);
+      const result = useVm
+        ? await vmRunSandboxCommand(ownerUid, sessionId, rawCommand, timeoutMs)
+        : await runSandboxCommand(sessionId, rawCommand, timeoutMs);
       return finish(
         result.ok,
-        { session_id: sessionId, runtime: 'shell', ...result },
+        { session_id: sessionId, runtime: 'shell', executionTarget: useVm ? 'instabox_vm' : 'local_container', ...result },
         result.ok
           ? `Executed "${rawCommand.slice(0, 60)}" in ${sessionId} (${result.durationMs}ms)`
           : `Sandbox terminal command failed: ${result.error || `exit ${result.exitCode}`}`,
@@ -2726,18 +2777,19 @@ export async function executeMcpToolCall(
       if (!command.trim()) {
         return finish(false, { ok: false, error: '"command" is required.' }, 'Missing sandbox command');
       }
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
-          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
-      const result = await runSandboxCommand(
-        sessionId,
-        command,
-        typeof args['timeout_ms'] === 'number' ? args['timeout_ms'] : undefined,
-      );
+          : (useVm ? await vmEnsureSandboxSession(ownerUid) : ensureSandboxSession({ ownerUid })).id;
+      const tMs = typeof args['timeout_ms'] === 'number' ? args['timeout_ms'] : undefined;
+      const result = useVm
+        ? await vmRunSandboxCommand(ownerUid, sessionId, command, tMs)
+        : await runSandboxCommand(sessionId, command, tMs);
       return finish(
         result.ok,
-        { session_id: sessionId, ...result },
+        { session_id: sessionId, executionTarget: useVm ? 'instabox_vm' : 'local_container', ...result },
         result.ok
           ? `Executed "${command.slice(0, 60)}" in ${sessionId} (${result.durationMs}ms)`
           : `Sandbox command failed: ${result.error || `exit ${result.exitCode}`}`,
@@ -2751,18 +2803,23 @@ export async function executeMcpToolCall(
       if (!filePath) {
         return finish(false, { ok: false, error: '"path" is required.' }, 'Missing sandbox file path');
       }
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
-          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
+          : (useVm ? await vmEnsureSandboxSession(ownerUid) : ensureSandboxSession({ ownerUid })).id;
       try {
-        const file = writeSandboxFile(sessionId, filePath, {
+        const input = {
           content: typeof args['content'] === 'string' ? args['content'] : undefined,
           base64: typeof args['base64'] === 'string' ? args['base64'] : undefined,
-        });
+        };
+        const file = useVm
+          ? (await vmWriteSandboxFile(ownerUid, sessionId, filePath, input)).file
+          : writeSandboxFile(sessionId, filePath, input);
         return finish(
           true,
-          { ok: true, session_id: sessionId, file },
+          { ok: true, session_id: sessionId, executionTarget: useVm ? 'instabox_vm' : 'local_container', file },
           `Wrote "${file.path}" (${file.size} bytes) to sandbox ${sessionId}`,
         );
       } catch (err) {
@@ -2776,14 +2833,16 @@ export async function executeMcpToolCall(
 
     case 'cortex.sandbox_list_files':
     case 'sandbox_list_files': {
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
-          : ensureSandboxSession({ ownerUid: ctx.firebaseUser?.uid ?? null }).id;
-      const files = listSandboxFiles(sessionId);
+          : (useVm ? await vmEnsureSandboxSession(ownerUid) : ensureSandboxSession({ ownerUid })).id;
+      const files = useVm ? await vmListSandboxFiles(ownerUid, sessionId) : listSandboxFiles(sessionId);
       return finish(
         true,
-        { ok: true, session_id: sessionId, count: files.length, files },
+        { ok: true, session_id: sessionId, executionTarget: useVm ? 'instabox_vm' : 'local_container', count: files.length, files },
         `Listed ${files.length} file(s) in sandbox ${sessionId}`,
       );
     }
@@ -2795,11 +2854,15 @@ export async function executeMcpToolCall(
       if (!sessionId || !filePath) {
         return finish(false, { ok: false, error: 'Both "session_id" and "path" are required.' }, 'Missing params');
       }
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       try {
-        const data = readSandboxFile(sessionId, filePath, { asBase64: Boolean(args['as_base64']) });
+        const data = useVm
+          ? await vmReadSandboxFile(ownerUid, sessionId, filePath, { asBase64: Boolean(args['as_base64']) })
+          : readSandboxFile(sessionId, filePath, { asBase64: Boolean(args['as_base64']) });
         return finish(
           true,
-          { ok: true, session_id: sessionId, ...data },
+          { ok: true, session_id: sessionId, executionTarget: useVm ? 'instabox_vm' : 'local_container', ...data },
           `Read "${filePath}" from sandbox ${sessionId}`,
         );
       } catch (err) {
@@ -2818,14 +2881,19 @@ export async function executeMcpToolCall(
       if (!sessionId || !filePath) {
         return finish(false, { ok: false, error: 'Both "session_id" and "path" are required.' }, 'Missing params');
       }
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       try {
-        const analysis = await analyzeSandboxMedia(sessionId, filePath, {
+        const opts = {
           extractFrame: Boolean(args['extract_frame']),
           frameAtSeconds: typeof args['frame_at_seconds'] === 'number' ? args['frame_at_seconds'] : 0,
-        });
+        };
+        const analysis = useVm
+          ? await vmAnalyzeSandboxMedia(ownerUid, sessionId, filePath, opts)
+          : await analyzeSandboxMedia(sessionId, filePath, opts);
         return finish(
           true,
-          { session_id: sessionId, ...analysis },
+          { session_id: sessionId, executionTarget: useVm ? 'instabox_vm' : 'local_container', ...analysis },
           `Analyzed "${filePath}" (${analysis.file.kind}, ${analysis.file.size} bytes)`,
         );
       } catch (err) {
@@ -2865,15 +2933,20 @@ export async function executeMcpToolCall(
       if (!lookup.found || !lookup.project) {
         return finish(false, { ok: false, error: `Project "${projectId}" not found or expired.` }, 'Project not found');
       }
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
-          : undefined;
-      const attached = attachProjectToSandbox(sessionId || '', lookup.project);
+          : '';
+      const attached = useVm
+        ? await vmAttachProjectToSandbox(ownerUid, sessionId, lookup.project)
+        : attachProjectToSandbox(sessionId, lookup.project);
       return finish(
         true,
         {
           ok: true,
+          executionTarget: useVm ? 'instabox_vm' : 'local_container',
           session: attached.session,
           files_attached: attached.filesWritten.length,
           files: attached.filesWritten,
@@ -2888,7 +2961,11 @@ export async function executeMcpToolCall(
       if (!sessionId) {
         return finish(false, { ok: false, error: '"session_id" is required.' }, 'Missing session_id');
       }
-      const collected = collectSandboxFilesForProject(sessionId);
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const useVm = isVmSandboxAvailable(ownerUid);
+      const collected = useVm
+        ? await vmCollectSandboxFilesForProject(ownerUid, sessionId)
+        : collectSandboxFilesForProject(sessionId);
       const projName =
         typeof args['name'] === 'string' && args['name'].trim()
           ? args['name'].trim()
@@ -2896,7 +2973,7 @@ export async function executeMcpToolCall(
       const description =
         typeof args['description'] === 'string' ? args['description'].trim() : 'Exported from Cortex Sandbox';
       const created = createDisposableProject({
-        ownerUid: ctx.firebaseUser?.uid ?? null,
+        ownerUid,
         name: projName,
         description,
         ttlMinutes: args['ttl_minutes'] ?? 60,
@@ -3424,6 +3501,16 @@ export async function executeMcpToolCall(
     }
 
     default: {
+      if (STUDIO_TOOL_NAMES.has(name)) {
+        const res = await executeStudioMcpTool(name, args, ctx);
+        return finish(
+          res.ok,
+          res.data,
+          res.summary,
+          res.ok ? 'ok' : 'warning',
+        );
+      }
+
       if (name.startsWith('custom.')) {
         const rest = name.slice('custom.'.length);
         const dotIdx = rest.indexOf('.');

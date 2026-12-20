@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { getCatalogProviderSecret } from './cortexStore.ts';
+import { getCatalogProviderSecret, saveCatalogProviderSecret } from './cortexStore.ts';
+import { firestoreGetUserSecret } from './firestoreRest.ts';
 
 const DEFAULT_API_BASE = 'https://api.instabox.sh';
 const REQUEST_TIMEOUT_MS = 25_000;
@@ -86,8 +87,8 @@ export interface InstaboxComputerAction {
 }
 
 export function resolveInstaboxConfig(ownerUid?: string | null): InstaboxConfig {
-  const envKey = process.env['INSTABOX_API_KEY']?.trim() || '';
   const userKey = getCatalogProviderSecret(ownerUid, 'instabox')?.trim() || '';
+  const envKey = process.env['INSTABOX_API_KEY']?.trim() || '';
   const apiBase = (process.env['INSTABOX_API_BASE']?.trim() || DEFAULT_API_BASE).replace(/\/+$/, '');
   const defaultMachine =
     process.env['INSTABOX_DEFAULT_MACHINE']?.trim() ||
@@ -95,20 +96,21 @@ export function resolveInstaboxConfig(ownerUid?: string | null): InstaboxConfig 
     process.env['INSTABOX_BOX_NAME']?.trim() ||
     null;
 
-  if (envKey) {
-    return {
-      configured: true,
-      source: 'env',
-      apiKey: envKey,
-      apiBase,
-      defaultMachine,
-    };
-  }
+  // Always prefer personal BYOK key over shared server env key so each user has isolated VM control
   if (userKey) {
     return {
       configured: true,
       source: 'user_secret',
       apiKey: userKey,
+      apiBase,
+      defaultMachine,
+    };
+  }
+  if (envKey) {
+    return {
+      configured: true,
+      source: 'env',
+      apiKey: envKey,
       apiBase,
       defaultMachine,
     };
@@ -119,6 +121,58 @@ export function resolveInstaboxConfig(ownerUid?: string | null): InstaboxConfig 
     apiKey: null,
     apiBase,
     defaultMachine,
+  };
+}
+
+export async function hydrateInstaboxSecretFromFirestore(
+  ownerUid?: string | null,
+  firebaseIdToken?: string | null,
+): Promise<boolean> {
+  if (!ownerUid || !firebaseIdToken) return false;
+  if (getCatalogProviderSecret(ownerUid, 'instabox')) return true;
+  const fsSecret = await firestoreGetUserSecret(ownerUid, 'instabox', firebaseIdToken);
+  if (fsSecret.ok && fsSecret.value) {
+    saveCatalogProviderSecret(ownerUid, 'instabox', fsSecret.value);
+    return true;
+  }
+  return false;
+}
+
+export async function verifyInstaboxApiKey(apiKey: string): Promise<{
+  ok: boolean;
+  status: number;
+  machines: InstaboxMachineSummary[];
+  error?: string;
+}> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey || cleanKey.length < 10) {
+    return { ok: false, status: 400, machines: [], error: 'Enter a valid InstaBox API key (ibk_...).' };
+  }
+  const apiBase = (process.env['INSTABOX_API_BASE']?.trim() || DEFAULT_API_BASE).replace(/\/+$/, '');
+  const tempCfg: InstaboxConfig = {
+    configured: true,
+    source: 'user_secret',
+    apiKey: cleanKey,
+    apiBase,
+    defaultMachine: null,
+  };
+  const res = await instaboxRequest<{ machines?: InstaboxMachineSummary[] }>(
+    tempCfg,
+    '/v1/machines?limit=50',
+    { timeoutMs: 12_000 },
+  );
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status || 401,
+      machines: [],
+      error: res.error || `InstaBox rejected API key (HTTP ${res.status}).`,
+    };
+  }
+  return {
+    ok: true,
+    status: res.status,
+    machines: Array.isArray(res.data?.machines) ? res.data.machines : [],
   };
 }
 
@@ -406,15 +460,27 @@ export async function execInInstabox(
     timeoutMs: Math.min(120_000, (timeoutSeconds + 10) * 1000),
   });
 
-  // Auto-wake suspended/paused VM once on 409 / state error
+  // Auto-wake suspended/paused/stopped VM once on 409 / state error
   if (
     !res.ok &&
     input.autoWake !== false &&
-    (res.status === 409 || /suspend|paused|not running|stopped|wake/i.test(res.error || ''))
+    (res.status === 409 || /suspend|paused|not running|stopped|wake|start it first/i.test(res.error || ''))
   ) {
-    const woken = await wakeInstaboxMachine(machineId, ownerUid);
-    if (woken.ok) {
-      await new Promise((r) => setTimeout(r, 1500));
+    const isStopped = /stopped|start it first|machine_not_running/i.test(res.error || '');
+    let triggered = isStopped
+      ? await controlInstaboxLifecycle(machineId, 'start', ownerUid)
+      : await wakeInstaboxMachine(machineId, ownerUid);
+    if (!triggered.ok && !isStopped) {
+      triggered = await controlInstaboxLifecycle(machineId, 'start', ownerUid);
+    }
+    if (triggered.ok) {
+      for (let i = 0; i < 8; i++) {
+        await new Promise((r) => setTimeout(r, 1200));
+        const check = await getInstaboxMachine(machineId, ownerUid);
+        if (check.ok && (check.data as { state?: string } | undefined)?.state === 'running') {
+          break;
+        }
+      }
       res = await instaboxRequest(resolved.config, `/v1/machines/${encodeURIComponent(machineId)}/exec`, {
         method: 'POST',
         body,
@@ -530,11 +596,20 @@ export async function controlInstaboxDesktop(
   return { ...res, machineId: resolved.machineId };
 }
 
+export interface InstaboxDesktopStreamInfo {
+  url?: string;
+  expiresAt?: string;
+  wsUrl?: string;
+  token?: string;
+  streamState?: string;
+  viewOnly?: boolean;
+}
+
 export async function createInstaboxDesktopStream(
   machineRef: string | undefined,
   ownerUid?: string | null,
   options?: { ttlSeconds?: number; viewOnly?: boolean },
-): Promise<InstaboxMachineResult<{ url?: string; expiresAt?: string }>> {
+): Promise<InstaboxMachineResult<InstaboxDesktopStreamInfo>> {
   const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
   if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
   const res = await instaboxRequest<{ url?: string; expiresAt?: string }>(
@@ -548,7 +623,62 @@ export async function createInstaboxDesktopStream(
       },
     },
   );
-  return { ...res, machineId: resolved.machineId };
+  if (!res.ok || !res.data?.url) {
+    return { ...res, machineId: resolved.machineId };
+  }
+
+  let token: string | undefined;
+  try {
+    const parsedUrl = new URL(res.data.url);
+    const hashParams = new URLSearchParams(parsedUrl.hash.replace(/^#/, ''));
+    token = hashParams.get('token') || undefined;
+  } catch {
+    const idx = res.data.url.indexOf('#token=');
+    if (idx !== -1) token = res.data.url.slice(idx + '#token='.length).split('&')[0] || undefined;
+  }
+
+  let wsUrl: string | undefined;
+  let streamState: string | undefined;
+  if (token) {
+    try {
+      const stateResp = await fetch(
+        `${resolved.config.apiBase}/v1/machines/${encodeURIComponent(resolved.machineId)}/desktop/stream/state`,
+        { headers: { 'X-Desktop-Token': token } },
+      );
+      if (stateResp.ok) {
+        const sj = (await stateResp.json()) as { state?: string; url?: string };
+        streamState = sj.state;
+        if (typeof sj.url === 'string' && sj.url.startsWith('ws')) {
+          wsUrl = sj.url;
+        }
+      }
+    } catch {
+      // Fall back to canonical connect host derived from apiBase below
+    }
+  }
+  if (!wsUrl) {
+    try {
+      const apiUrl = new URL(resolved.config.apiBase);
+      const wsProto = apiUrl.protocol === 'http:' ? 'ws:' : 'wss:';
+      const connectHost = apiUrl.host.replace(/^api\./i, 'connect.');
+      wsUrl = `${wsProto}//${connectHost}/v1/machines/${encodeURIComponent(resolved.machineId)}/vnc`;
+    } catch {
+      wsUrl = `wss://connect.instabox.sh/v1/machines/${encodeURIComponent(resolved.machineId)}/vnc`;
+    }
+  }
+
+  return {
+    ...res,
+    machineId: resolved.machineId,
+    data: {
+      url: res.data.url,
+      expiresAt: res.data.expiresAt,
+      wsUrl,
+      token,
+      streamState: streamState || 'ok',
+      viewOnly: Boolean(options?.viewOnly),
+    },
+  };
 }
 
 export async function getInstaboxProcesses(

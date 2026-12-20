@@ -1,3 +1,5 @@
+import { STUDIO_TOOL_DEFINITIONS } from './studioMcpTools.ts';
+
 export interface ExternalMcpDefinition {
   id: string;
   name: string;
@@ -179,6 +181,26 @@ export const EXTERNAL_MCPS: ExternalMcpDefinition[] = [
       'vm_computer_action',
       'vm_browser_action',
       'vm_desktop_stream',
+    ],
+    envVarKey: 'INSTABOX_API_KEY',
+  },
+  {
+    id: 'cortex_studio',
+    name: 'Cortex Studio IDE',
+    shortName: 'Cortex Studio',
+    category: 'Workspace Core',
+    authMode: 'bearer_token',
+    isPrimary: true,
+    description:
+      'AIRCIMPco browser-first IDE built on headless OpenVSCode Server (MIT) with shared VM workspaces, editor diagnostics, terminals, snapshots, preview proxy, and credential-isolated GitHub/Vercel sync.',
+    namespace: 'studio_*',
+    sampleTools: [
+      'studio_workspace_create',
+      'studio_file_read',
+      'studio_editor_apply_edit',
+      'studio_terminal_execute',
+      'studio_preview_start',
+      'studio_snapshot_create',
     ],
     envVarKey: 'INSTABOX_API_KEY',
   },
@@ -1282,6 +1304,7 @@ export const GATEWAY_TOOL_DEFINITIONS: GatewayToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  ...STUDIO_TOOL_DEFINITIONS,
 ];
 
 export const CORTEX_PLATFORM_TOOLS: PlatformToolMeta[] = [

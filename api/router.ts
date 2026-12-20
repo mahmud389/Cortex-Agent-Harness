@@ -70,6 +70,8 @@ import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from '../server/browser
 import { handleCortex4Route } from '../server/cortex4Routes.ts';
 import { handleSandboxRoute } from '../server/sandboxRoutes.ts';
 import { handleInstaboxRoute } from '../server/instaboxRoutes.ts';
+import { handleStudioRoute } from '../server/studioRoutes.ts';
+import { hydrateInstaboxSecretFromFirestore } from '../server/instaboxClient.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -709,6 +711,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         headers['Set-Cookie'] =
           `${SESSION_COOKIE_NAME}=${encodeURIComponent(cookieToRotate)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 60 * 60}`;
       }
+      if (firebaseUser?.uid && req.headers.authorization?.startsWith('Bearer ')) {
+        await hydrateInstaboxSecretFromFirestore(firebaseUser.uid, req.headers.authorization.slice(7).trim());
+      }
       sendJson(
         res,
         200,
@@ -803,6 +808,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       return;
     }
     if (pathname === '/api/tokens' && method === 'POST') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
       const body = await readJsonBody(req);
       const label = typeof body['label'] === 'string' ? body['label'] : 'MCP Client';
       const clientRaw = typeof body['client'] === 'string' ? body['client'] : 'Claude';
@@ -810,7 +816,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       const client = allowedClients.includes(clientRaw as (typeof allowedClients)[number])
         ? (clientRaw as (typeof allowedClients)[number])
         : 'Custom';
-      const created = createBearerToken(label, client);
+      const created = createBearerToken(label, client, {
+        uid: firebaseUser?.uid ?? null,
+        email: firebaseUser?.email ?? null,
+      });
       sendJson(res, 200, { plaintext: created.plaintext, meta: created.meta, tokens: listBearerTokens() });
       return;
     }
@@ -825,15 +834,24 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       return;
     }
 
-    // 10b. Real Chromium browser relay endpoint (hosted on Google AI Studio container)
+    // 10b. Browser inspection relay / VM CDP endpoint
     if (pathname === '/api/browser/execute' && method === 'POST') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
+      if (firebaseUser?.uid && rawFbToken) {
+        await hydrateInstaboxSecretFromFirestore(firebaseUser.uid, rawFbToken);
+      }
       const body = await readJsonBody(req);
       const tool = typeof body['tool'] === 'string' ? body['tool'].trim() : '';
       const args =
         body['args'] && typeof body['args'] === 'object'
           ? (body['args'] as Record<string, unknown>)
           : {};
-      const ownerUid = typeof body['owner_uid'] === 'string' ? body['owner_uid'] : null;
+      const ownerUid =
+        firebaseUser?.uid ?? (typeof body['owner_uid'] === 'string' ? body['owner_uid'] : null);
       if (!tool || !BROWSER_WORKER_TOOLS.has(tool)) {
         sendJson(res, 400, { ok: false, error: `Unknown browser tool "${tool}".` });
         return;
@@ -848,12 +866,17 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     // 11. Custom MCP servers (auto-detect / none / bearer / oauth / pkce + DCR) & catalog provider keys
     if (pathname.startsWith('/api/custom-mcps') || pathname.startsWith('/api/connections/providers')) {
       const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
       const body = method === 'GET' || method === 'DELETE' ? {} : await readJsonBody(req);
       const cmcp = await handleCustomMcpRoute({
         pathname,
         method,
         body,
         firebaseUser,
+        firebaseIdToken: rawFbToken,
         baseUrl,
       });
       if (cmcp.handled) {
@@ -1150,6 +1173,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         firebaseIdToken: rawFbToken,
       });
       if (sbx.handled) {
+        if (sbx.setCookie) res.setHeader('Set-Cookie', sbx.setCookie);
         if (sbx.rawBuffer) {
           res.statusCode = sbx.status;
           res.setHeader('Content-Type', sbx.contentType || 'application/octet-stream');
@@ -1164,6 +1188,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
     if (pathname.startsWith('/api/instabox/')) {
       const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
       const body = method === 'GET' || method === 'DELETE' ? {} : await readJsonBody(req);
       const ibx = await handleInstaboxRoute({
         pathname,
@@ -1171,6 +1199,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         searchParams: parsed.searchParams,
         body,
         firebaseUser,
+        firebaseIdToken: rawFbToken,
       });
       if (ibx.handled) {
         sendJson(res, ibx.status, ibx.data ?? {});
@@ -1190,6 +1219,39 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       });
       if (v4.handled) {
         sendJson(res, v4.status, v4.data ?? {});
+        return;
+      }
+    }
+
+    if (pathname.startsWith('/api/studio/') || pathname === '/api/studio') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
+      const body = method === 'GET' || method === 'DELETE' ? {} : await readJsonBody(req);
+      const st = await handleStudioRoute({
+        pathname,
+        method,
+        searchParams: parsed.searchParams,
+        body,
+        baseUrl,
+        firebaseUser,
+        firebaseIdToken: rawFbToken,
+        cookieSessionId: cookies[SESSION_COOKIE_NAME] ?? null,
+        cookieHeader: req.headers.cookie,
+      });
+      if (st.handled) {
+        if (st.setCookie) {
+          res.setHeader('Set-Cookie', st.setCookie);
+        }
+        if (st.rawBuffer) {
+          res.statusCode = st.status;
+          res.setHeader('Content-Type', st.contentType || 'application/octet-stream');
+          res.end(st.rawBuffer);
+          return;
+        }
+        sendJson(res, st.status, st.data ?? {});
         return;
       }
     }

@@ -19,6 +19,7 @@ import { BrowserLabView } from './components/BrowserLabView';
 import { InstaboxVmView } from './components/InstaboxVmView';
 import { SecurityCenterView } from './components/SecurityCenterView';
 import { ObservabilityView } from './components/ObservabilityView';
+import { CortexStudioView } from './components/CortexStudioView';
 import { useFirebaseAuth } from './context/FirebaseContext';
 import { callMcpRpc, callMcpTool } from './lib/mcpClient';
 import {
@@ -85,9 +86,33 @@ export default function App() {
     signOutUser,
     getFreshIdToken,
   } = useFirebaseAuth();
-  const [activeView, setActiveView] = useState<AppView>(() =>
-    window.location.pathname === '/oauth/authorize' ? 'oauth' : 'overview',
-  );
+  const [activeView, setActiveView] = useState<AppView>(() => {
+    if (window.location.pathname === '/oauth/authorize') return 'oauth';
+    if (window.location.pathname === '/studio') return 'studio';
+    return 'overview';
+  });
+  const selectView = useCallback((view: AppView) => {
+    setActiveView(view);
+    if (window.location.pathname.startsWith('/p/')) return;
+    if (view === 'studio' && window.location.pathname !== '/studio') {
+      window.history.pushState({}, '', '/studio');
+    } else if (view !== 'studio' && window.location.pathname === '/studio') {
+      window.history.pushState({}, '', '/');
+    }
+  }, []);
+  useEffect(() => {
+    const onPopState = () => {
+      if (window.location.pathname === '/studio') {
+        setActiveView('studio');
+      } else if (window.location.pathname === '/oauth/authorize') {
+        setActiveView('oauth');
+      } else if (!window.location.pathname.startsWith('/p/')) {
+        setActiveView((prev) => (prev === 'studio' || prev === 'oauth' ? 'overview' : prev));
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [isDark, setIsDark] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -318,7 +343,27 @@ export default function App() {
         }
       }
       if (connRes?.catalog_secrets && typeof connRes.catalog_secrets === 'object') {
-        setCatalogSecrets(connRes.catalog_secrets as Record<string, CatalogProviderSecretMeta>);
+        const secretsMap = { ...(connRes.catalog_secrets as Record<string, CatalogProviderSecretMeta>) };
+        setCatalogSecrets(secretsMap);
+        if (!secretsMap['instabox']?.configured && user && fbToken) {
+          const savedInstaboxKey = await getUserSecret(user.uid, 'instabox');
+          if (savedInstaboxKey) {
+            const hydrateRes = await fetch('/api/connections/providers/instabox', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${fbToken}`,
+              },
+              body: JSON.stringify({ token: savedInstaboxKey }),
+            });
+            if (hydrateRes.ok) {
+              const hydrated = (await hydrateRes.json()) as {
+                providers?: Record<string, CatalogProviderSecretMeta>;
+              };
+              if (hydrated.providers) setCatalogSecrets(hydrated.providers);
+            }
+          }
+        }
       }
       if (envRes?.variables) setEnvVars(envRes.variables);
       if (tokRes?.tokens) setTokens(tokRes.tokens);
@@ -407,7 +452,7 @@ export default function App() {
       <OAuthCenter
         github={github}
         vercel={vercel}
-        onBack={(v) => setActiveView(v)}
+        onBack={(v) => selectView(v)}
         onRefresh={refreshServerState}
         onGithubVerified={setGithub}
         userName={userName}
@@ -420,7 +465,7 @@ export default function App() {
     <div className="flex h-screen w-screen overflow-hidden bg-white dark:bg-black text-black dark:text-[#ededed]">
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={selectView}
         onNewChat={() => {
           setMessages([]);
           setActiveView('chat');
@@ -466,7 +511,7 @@ export default function App() {
 
       {activeView === 'overview' && (
         <OverviewDashboard
-          onNavigate={setActiveView}
+          onNavigate={selectView}
           getFreshIdToken={getFreshIdToken}
         />
       )}
@@ -482,7 +527,15 @@ export default function App() {
       {activeView === 'browser' && <BrowserLabView />}
 
       {activeView === 'vm' && (
-        <InstaboxVmView getFreshIdToken={getFreshIdToken} onNavigate={setActiveView} />
+        <InstaboxVmView getFreshIdToken={getFreshIdToken} onNavigate={selectView} />
+      )}
+
+      {activeView === 'studio' && (
+        <CortexStudioView
+          getFreshIdToken={getFreshIdToken}
+          onNavigate={selectView}
+          userEmail={userEmail}
+        />
       )}
 
       {activeView === 'security' && <SecurityCenterView />}
@@ -493,7 +546,7 @@ export default function App() {
         <ChatView
           messages={messages}
           onAddMessage={(m) => setMessages((prev) => [...prev, m])}
-          onNavigate={setActiveView}
+          onNavigate={selectView}
           mcpCount={mcps.length || 16}
           memoryCount={memories.length}
           filesCount={files.length}
@@ -513,7 +566,7 @@ export default function App() {
           envVars={envVars}
           tokens={tokens}
           savedApps={DEFAULT_SAVED_APPS}
-          onNavigate={setActiveView}
+          onNavigate={selectView}
           onOpenInSandbox={(project) => {
             setSandboxProject(project);
             setActiveView('terminal');

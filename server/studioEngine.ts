@@ -3277,9 +3277,19 @@ RUNTIME_ROOT="/data/cortex-runtime"
 TOKEN_FILE="\${RUNTIME_ROOT}/sessions/ide-connection.token"
 PID_FILE="\${RUNTIME_ROOT}/processes/cortex-studio-ide.pid"
 mkdir -p "\${STUDIO_ROOT}/logs" "\${STUDIO_ROOT}/configuration/gui-profile" "\${WORKSPACES_ROOT}"
+
+TARGET_WS="\${1:-}"
+if [ -z "$TARGET_WS" ] || [ ! -d "\${WORKSPACES_ROOT}/$TARGET_WS" ]; then
+  TARGET_WS="$(ls -t "\${WORKSPACES_ROOT}" | grep -v '^\\.' | head -n 1)"
+fi
+TARGET_FOLDER="\${WORKSPACES_ROOT}"
+if [ -n "$TARGET_WS" ] && [ -d "\${WORKSPACES_ROOT}/$TARGET_WS" ]; then
+  TARGET_FOLDER="\${WORKSPACES_ROOT}/$TARGET_WS"
+fi
+
 if [ ! -f "\${TOKEN_FILE}" ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > "\${TOKEN_FILE}"; chmod 600 "\${TOKEN_FILE}"; fi
 if [ ! -f "\${PID_FILE}" ] || ! kill -0 "$(cat "\${PID_FILE}" 2>/dev/null)" 2>/dev/null; then
-  nohup "\${STUDIO_ROOT}/server/current/bin/openvscode-server" --host 127.0.0.1 --port 31337 --connection-token-file "\${TOKEN_FILE}" --extensions-dir "\${STUDIO_ROOT}/extensions" --user-data-dir "\${STUDIO_ROOT}/configuration/user-data" --server-data-dir "\${STUDIO_ROOT}/configuration/server-data" --default-folder "\${WORKSPACES_ROOT}" --disable-telemetry > "\${STUDIO_ROOT}/logs/ide-server.log" 2>&1 &
+  nohup "\${STUDIO_ROOT}/server/current/bin/openvscode-server" --host 127.0.0.1 --port 31337 --connection-token-file "\${TOKEN_FILE}" --extensions-dir "\${STUDIO_ROOT}/extensions" --user-data-dir "\${STUDIO_ROOT}/configuration/user-data" --server-data-dir "\${STUDIO_ROOT}/configuration/server-data" --default-folder "$TARGET_FOLDER" --disable-telemetry > "\${STUDIO_ROOT}/logs/ide-server.log" 2>&1 &
   echo $! > "\${PID_FILE}"
   sleep 2
 fi
@@ -3289,7 +3299,7 @@ if [ -z "\${DISP}" ]; then [ -S /tmp/.X11-unix/X1 ] && DISP=":1" || DISP=":0"; f
 export DISPLAY="\${DISP}"
 CHROME_BIN="$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)"
 [ -n "\${CHROME_BIN}" ] || { echo "Chromium binary not found" >&2; exit 3; }
-nohup "\${CHROME_BIN}" --app="http://127.0.0.1:31337/?tkn=\${TOKEN}&folder=\${WORKSPACES_ROOT}" --new-window --user-data-dir="\${STUDIO_ROOT}/configuration/gui-profile" --class="cortex-studio" --window-size=1220,760 --no-first-run --no-default-browser-check > "\${STUDIO_ROOT}/logs/ide-gui.log" 2>&1 &
+nohup "\${CHROME_BIN}" --app="http://127.0.0.1:31337/?tkn=\${TOKEN}&folder=\${TARGET_FOLDER}" --new-window --user-data-dir="\${STUDIO_ROOT}/configuration/gui-profile" --class="cortex-studio" --window-size=1220,760 --no-first-run --no-default-browser-check > "\${STUDIO_ROOT}/logs/ide-gui.log" 2>&1 &
 EOF
 chmod 755 "\${STUDIO_ROOT}/application/launch-cortex-studio-gui.sh"
 DESKTOP_ENTRY="[Desktop Entry]
@@ -3411,7 +3421,7 @@ fi`;
   });
 }
 
-export async function studioIdeLaunchDesktop(ctx: StudioCallContext): Promise<StudioResult> {
+export async function studioIdeLaunchDesktop(ctx: StudioCallContext, workspaceId?: string): Promise<StudioResult> {
   const gate = checkGate(ctx, 'studio_ide_launch_desktop', 'heavy');
   if (!gate.ok) return gate.result;
 
@@ -3426,6 +3436,7 @@ export async function studioIdeLaunchDesktop(ctx: StudioCallContext): Promise<St
 
   // Ensure OpenVSCode Server + desktop shortcut + GUI launcher are present and launch window on X11 display
   const installerScript = getInstallerScriptText();
+  const wsArg = workspaceId ? workspaceId.replace(/[^a-zA-Z0-9_-]/g, '') : '';
   const launchCmd = [
     `if [ ! -x /data/cortex-studio/server/current/bin/openvscode-server ] || [ ! -x /data/cortex-studio/application/launch-cortex-studio-gui.sh ]; then`,
     `  mkdir -p /data/cortex-studio/application`,
@@ -3434,7 +3445,7 @@ export async function studioIdeLaunchDesktop(ctx: StudioCallContext): Promise<St
     `  bash /data/cortex-studio/application/install-cortex-studio.sh`,
     `fi`,
     `if ! pgrep -f 'user-data-dir=/data/cortex-studio/configuration/gui-profile' >/dev/null 2>&1; then`,
-    `  bash /data/cortex-studio/application/launch-cortex-studio-gui.sh`,
+    `  bash /data/cortex-studio/application/launch-cortex-studio-gui.sh "${wsArg}"`,
     `  sleep 2`,
     `fi`,
     `DISP=$([ -S /tmp/.X11-unix/X1 ] && echo ':1' || echo ':0')`,

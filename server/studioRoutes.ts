@@ -204,7 +204,8 @@ export async function handleStudioRoute(req: StudioRouteRequest): Promise<Studio
       return fromStudioResult(await studioIdeControl(ctx, 'stop'));
     }
     if ((pathname === '/api/studio/ide/launch-desktop' || pathname === '/api/studio/ide/launch') && method === 'POST') {
-      return fromStudioResult(await studioIdeLaunchDesktop(ctx));
+      const workspaceId = typeof body['workspaceId'] === 'string' ? body['workspaceId'].trim() : undefined;
+      return fromStudioResult(await studioIdeLaunchDesktop(ctx, workspaceId));
     }
 
     // 3. VM Controls

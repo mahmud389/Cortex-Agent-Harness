@@ -172,6 +172,36 @@ function getFileIcon(name: string) {
   return <FileCode2 size={13} className="shrink-0 text-neutral-500" />;
 }
 
+function renderSyntaxHighlightedCode(code: string, filePath: string) {
+  const lines = code.split('\n');
+  const lowerPath = filePath.toLowerCase();
+  return lines.map((line, idx) => {
+    const trimmed = line.trim();
+    let tokenClass = 'text-neutral-900 dark:text-neutral-100';
+    if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('/*')) {
+      tokenClass = 'text-neutral-400 dark:text-neutral-500 italic';
+    } else if (lowerPath.endsWith('.html') || lowerPath.endsWith('.htm')) {
+      if (trimmed.startsWith('<') || trimmed.startsWith('</')) tokenClass = 'text-blue-600 dark:text-blue-400 font-semibold';
+      else if (trimmed.includes('=')) tokenClass = 'text-amber-700 dark:text-amber-300';
+    } else if (lowerPath.endsWith('.css') || lowerPath.endsWith('.scss')) {
+      if (trimmed.endsWith('{') || trimmed.endsWith('}')) tokenClass = 'text-purple-600 dark:text-purple-400 font-semibold';
+      else if (trimmed.includes(':')) tokenClass = 'text-cyan-700 dark:text-cyan-300';
+    } else if (lowerPath.endsWith('.js') || lowerPath.endsWith('.ts') || lowerPath.endsWith('.jsx') || lowerPath.endsWith('.tsx')) {
+      if (/^(import|export|const|let|var|function|return|if|else|for|while|class|async|await)\b/.test(trimmed)) {
+        tokenClass = 'text-purple-600 dark:text-purple-400 font-semibold';
+      } else if (trimmed.startsWith('"') || trimmed.startsWith("'") || trimmed.startsWith('`')) {
+        tokenClass = 'text-emerald-600 dark:text-emerald-400';
+      }
+    }
+    return (
+      <div key={idx} className="flex font-mono text-[13px] leading-6 min-h-[24px]">
+        <span className="w-12 shrink-0 text-right pr-4 select-none text-neutral-400 dark:text-neutral-600">{idx + 1}</span>
+        <span className={`whitespace-pre ${tokenClass}`}>{line || ' '}</span>
+      </div>
+    );
+  });
+}
+
 export function CortexStudioView({
   getFreshIdToken,
   onNavigate,
@@ -786,7 +816,7 @@ export function CortexStudioView({
     setIdeBusy(true);
     const res = await apiFetch<{ ok: boolean; desktopShortcut?: string; error?: string }>(
       '/api/studio/ide/launch-desktop',
-      { method: 'POST', body: JSON.stringify({}) },
+      { method: 'POST', body: JSON.stringify({ workspaceId: activeWsId || undefined }) },
     );
     setIdeBusy(false);
     if (!res.ok || !res.data.ok) {
@@ -1804,7 +1834,10 @@ export function CortexStudioView({
 
               {/* Textarea / Welcome Canvas */}
               {activeDoc ? (
-                <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
+                <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative bg-white dark:bg-black">
+                  <div className="absolute inset-0 overflow-auto p-4 pointer-events-none z-0">
+                    {renderSyntaxHighlightedCode(activeDoc.content, activeDoc.path)}
+                  </div>
                   <textarea
                     value={activeDoc.content}
                     spellCheck={false}
@@ -1838,7 +1871,7 @@ export function CortexStudioView({
                       const upto = el.value.slice(0, el.selectionStart).split('\n');
                       setCursorPos({ line: upto.length, col: (upto[upto.length - 1]?.length || 0) + 1 });
                     }}
-                    className="flex-1 w-full p-4 bg-white dark:bg-black text-black dark:text-[#ededed] font-mono text-[13px] leading-6 resize-none focus:outline-none"
+                    className="absolute inset-0 w-full h-full p-4 pl-16 bg-transparent text-transparent caret-black dark:caret-white resize-none font-mono text-[13px] leading-6 z-10 outline-none"
                   />
                   <div className="h-6 px-3 border-t border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between text-[11px] font-mono text-neutral-500">
                     <span>{activeDoc.path}</span>

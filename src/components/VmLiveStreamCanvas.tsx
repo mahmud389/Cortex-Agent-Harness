@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import RFB from '@novnc/novnc';
-import { ExternalLink, Maximize2, Minimize2, MousePointer2, RefreshCw, Terminal } from 'lucide-react';
+import {
+  ExternalLink,
+  Keyboard,
+  Maximize2,
+  Minimize2,
+  MousePointer2,
+  RefreshCw,
+  Terminal,
+} from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 import { VirtualTrackpadOverlay } from './VirtualTrackpadOverlay';
 
@@ -40,6 +48,13 @@ export function VmLiveStreamCanvas({
   const [attempt, setAttempt] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showTrackpad, setShowTrackpad] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [isTextCursor, setIsTextCursor] = useState(false);
+  const mobileInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const isTextCursorRef = useRef(false);
+  const composingRef = useRef(false);
+  const pendingKeyboardOpenRef = useRef(0);
+  const SENTINEL = '\u200B';
   const [vmCursor, setVmCursor] = useState<{
     fbX: number;
     fbY: number;
@@ -217,22 +232,72 @@ export function VmLiveStreamCanvas({
 
       const proto = CortexRFB.prototype as unknown as {
         _handleCursor?: () => unknown;
-        _updateCursor?: (pixels: Uint8ClampedArray, ...rest: unknown[]) => unknown;
+        _updateCursor?: (
+          pixels: Uint8ClampedArray | Uint8Array,
+          hotx: number,
+          hoty: number,
+          w: number,
+          h: number,
+        ) => unknown;
       };
       if (typeof proto._handleCursor === 'function') {
         const origHandleCursor = proto._handleCursor;
         proto._handleCursor = function patchedHandleCursor(
-          this: { _updateCursor?: (pixels: Uint8ClampedArray, ...rest: unknown[]) => unknown },
+          this: {
+            _updateCursor?: (
+              pixels: Uint8ClampedArray | Uint8Array,
+              hotx: number,
+              hoty: number,
+              w: number,
+              h: number,
+            ) => unknown;
+          },
         ) {
           const origUpdate = this._updateCursor;
           if (typeof origUpdate === 'function') {
-            this._updateCursor = (pixels: Uint8ClampedArray, ...rest: unknown[]) => {
+            this._updateCursor = (
+              pixels: Uint8ClampedArray | Uint8Array,
+              hotx: number,
+              hoty: number,
+              w: number,
+              h: number,
+            ) => {
               for (let i = 0; i < pixels.length; i += 4) {
                 const tmp = pixels[i];
                 pixels[i] = pixels[i + 2];
                 pixels[i + 2] = tmp;
               }
-              return origUpdate.call(this, pixels, ...rest);
+              // Detect X11 I-beam ("xterm") text cursor shape by scanning visible alpha bounds
+              if (w > 0 && h > 0 && pixels.length >= w * h * 4) {
+                let minX = w;
+                let maxX = -1;
+                let minY = h;
+                let maxY = -1;
+                for (let py = 0; py < h; py++) {
+                  for (let px = 0; px < w; px++) {
+                    const alpha = pixels[(py * w + px) * 4 + 3];
+                    if (alpha > 96) {
+                      if (px < minX) minX = px;
+                      if (px > maxX) maxX = px;
+                      if (py < minY) minY = py;
+                      if (py > maxY) maxY = py;
+                    }
+                  }
+                }
+                const bw = maxX >= minX ? maxX - minX + 1 : 0;
+                const bh = maxY >= minY ? maxY - minY + 1 : 0;
+                const relHotY = bh > 0 ? (hoty - minY) / bh : 0;
+                const looksLikeIBeam =
+                  bh >= 10 && bw >= 2 && bw <= 16 && bw <= bh * 0.72 && relHotY >= 0.15 && relHotY <= 0.85;
+                isTextCursorRef.current = looksLikeIBeam;
+                setIsTextCursor(looksLikeIBeam);
+                // If user just tapped a text field and X11 updated the cursor shape right after, pop keyboard
+                if (looksLikeIBeam && Date.now() < pendingKeyboardOpenRef.current) {
+                  pendingKeyboardOpenRef.current = 0;
+                  mobileInputRef.current?.focus({ preventScroll: true });
+                }
+              }
+              return origUpdate.call(this, pixels, hotx, hoty, w, h);
             };
           }
           try {
@@ -404,13 +469,160 @@ export function VmLiveStreamCanvas({
     }
   };
 
-  const handlePadScroll = (x: number, y: number, deltaY: number) => {
+  const handlePadScroll = (x: number, y: number, deltaY: number, deltaX = 0) => {
     syncCursorOverlay(x, y, true);
-    // RFB button mask: 8 = wheel up, 16 = wheel down
-    const mask = deltaY < 0 ? 8 : 16;
-    sendFbPointer(x, y, mask);
-    window.setTimeout(() => sendFbPointer(x, y, 0), 30);
+    // RFB button masks: 8 = wheel up, 16 = wheel down, 32 = wheel left, 64 = wheel right
+    // Send synchronous press+release pairs (identical to noVNC _handleWheel) so rapid swipes never drop or stick
+    const vSteps = Math.min(4, Math.max(0, Math.round(Math.abs(deltaY))));
+    if (vSteps > 0) {
+      const vMask = deltaY < 0 ? 8 : 16;
+      for (let i = 0; i < vSteps; i++) {
+        sendFbPointer(x, y, vMask);
+        sendFbPointer(x, y, 0);
+      }
+    }
+    const hSteps = Math.min(3, Math.max(0, Math.round(Math.abs(deltaX))));
+    if (hSteps > 0) {
+      const hMask = deltaX < 0 ? 32 : 64;
+      for (let i = 0; i < hSteps; i++) {
+        sendFbPointer(x, y, hMask);
+        sendFbPointer(x, y, 0);
+      }
+    }
   };
+
+  const focusMobileKeyboard = useCallback(() => {
+    const input = mobileInputRef.current;
+    if (!input) return;
+    input.value = SENTINEL;
+    input.setSelectionRange(SENTINEL.length, SENTINEL.length);
+    input.focus({ preventScroll: true });
+    setKeyboardOpen(true);
+  }, []);
+
+  const toggleMobileKeyboard = useCallback(() => {
+    const input = mobileInputRef.current;
+    if (!input) return;
+    if (keyboardOpen) {
+      input.blur();
+      setKeyboardOpen(false);
+    } else {
+      focusMobileKeyboard();
+    }
+  }, [focusMobileKeyboard, keyboardOpen]);
+
+  const sendUnicodeChar = useCallback(
+    (ch: string) => {
+      const rfb = getRfbWire();
+      if (!rfb?.sendKey) return;
+      if (ch === '\n' || ch === '\r') {
+        rfb.sendKey(0xff0d, 'Enter');
+        return;
+      }
+      if (ch === '\t') {
+        rfb.sendKey(0xff09, 'Tab');
+        return;
+      }
+      const codePoint = ch.codePointAt(0);
+      if (codePoint === undefined) return;
+      const keysym =
+        codePoint >= 0x20 && codePoint <= 0xff ? codePoint : 0x01000000 + codePoint;
+      const code = ch === ' ' ? 'Space' : '';
+      rfb.sendKey(keysym, code);
+    },
+    [getRfbWire],
+  );
+
+  const flushMobileInput = useCallback(() => {
+    const input = mobileInputRef.current;
+    if (!input || composingRef.current) return;
+    const val = input.value;
+    if (val === SENTINEL) return;
+
+    if (!val.startsWith(SENTINEL)) {
+      // Backspace deleted the sentinel (or select-all replaced text)
+      const rfb = getRfbWire();
+      rfb?.sendKey?.(0xff08, 'Backspace');
+      for (const ch of val) {
+        sendUnicodeChar(ch);
+      }
+    } else {
+      const added = val.slice(SENTINEL.length);
+      for (const ch of added) {
+        sendUnicodeChar(ch);
+      }
+    }
+
+    input.value = SENTINEL;
+    try {
+      input.setSelectionRange(SENTINEL.length, SENTINEL.length);
+    } catch {
+      // Ignore if blurred
+    }
+  }, [getRfbWire, sendUnicodeChar]);
+
+  const handleMobileKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const rfb = getRfbWire();
+    if (!rfb?.sendKey) return;
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      rfb.sendKey(0xff08, 'Backspace');
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      rfb.sendKey(0xff0d, 'Enter');
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      rfb.sendKey(0xff09, 'Tab');
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      rfb.sendKey(0xff1b, 'Escape');
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      rfb.sendKey(0xff52, 'ArrowUp');
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      rfb.sendKey(0xff54, 'ArrowDown');
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      rfb.sendKey(0xff51, 'ArrowLeft');
+      return;
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      rfb.sendKey(0xff53, 'ArrowRight');
+      return;
+    }
+    if (e.key === 'Delete') {
+      e.preventDefault();
+      rfb.sendKey(0xffff, 'Delete');
+    }
+  };
+
+  const maybeOpenMobileKeyboard = useCallback(() => {
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window);
+    if (!isCoarsePointer) return false;
+    if (isTextCursorRef.current || keyboardOpen) {
+      focusMobileKeyboard();
+      return true;
+    }
+    // Arm fallback: if X11 replies with an I-beam cursor right after the tap, open immediately
+    pendingKeyboardOpenRef.current = Date.now() + 500;
+    return false;
+  }, [focusMobileKeyboard, keyboardOpen]);
 
   const handlePadKey = (
     keysym: number,
@@ -475,6 +687,21 @@ export function VmLiveStreamCanvas({
               {launchingIde ? 'Launching IDE...' : 'Open Cortex Studio IDE'}
             </button>
           )}
+          <button
+            type="button"
+            onClick={toggleMobileKeyboard}
+            className={`h-7 px-2 rounded border text-[11px] flex items-center gap-1 cursor-pointer ${
+              keyboardOpen
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                : isTextCursor
+                  ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                  : 'border-neutral-700 text-neutral-200 hover:border-neutral-500'
+            }`}
+            title="Toggle phone keyboard for VM typing"
+          >
+            <Keyboard size={12} />
+            <span>{keyboardOpen ? 'Hide KB' : 'Keyboard'}</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowTrackpad((v) => !v)}
@@ -562,10 +789,39 @@ export function VmLiveStreamCanvas({
         }}
         onClick={(e) => {
           if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
-          rfbRef.current?.focus();
+          if (!maybeOpenMobileKeyboard()) {
+            rfbRef.current?.focus();
+          }
         }}
       >
         <div ref={containerRef} className="w-full h-full" />
+
+        {/* Real focusable hidden textarea so mobile soft keyboards open instantly & forward Gboard/IME text */}
+        <textarea
+          ref={mobileInputRef}
+          aria-label="VM keyboard input"
+          defaultValue={SENTINEL}
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          enterKeyHint="enter"
+          onFocus={() => setKeyboardOpen(true)}
+          onBlur={() => setKeyboardOpen(false)}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+            flushMobileInput();
+          }}
+          onInput={() => {
+            flushMobileInput();
+          }}
+          onKeyDown={handleMobileKeyDown}
+          className="fixed bottom-0 left-0 w-px h-px opacity-0 pointer-events-none resize-none border-0 p-0 m-0"
+          style={{ fontSize: '16px' }}
+        />
 
         {/* Strictly clamped pure-white VM pointer with tip anchored at exact (0,0) framebuffer pixel */}
         {status === 'connected' && (vmCursor.active || showTrackpad) && (
@@ -627,8 +883,16 @@ export function VmLiveStreamCanvas({
         width={fbSize.w}
         height={fbSize.h}
         cursor={{ x: vmCursor.fbX, y: vmCursor.fbY }}
+        keyboardOpen={keyboardOpen}
+        isTextCursor={isTextCursor}
+        onToggleKeyboard={toggleMobileKeyboard}
         onMove={handlePadMove}
-        onClick={handlePadClick}
+        onClick={(x, y, button, doubleClick) => {
+          handlePadClick(x, y, button, doubleClick);
+          if (button === 1) {
+            maybeOpenMobileKeyboard();
+          }
+        }}
         onScroll={handlePadScroll}
         onKey={handlePadKey}
       />

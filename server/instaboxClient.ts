@@ -88,13 +88,13 @@ export interface InstaboxComputerAction {
 
 export function resolveInstaboxConfig(ownerUid?: string | null): InstaboxConfig {
   const userKey = getCatalogProviderSecret(ownerUid, 'instabox')?.trim() || '';
-  const envKey = process.env['INSTABOX_API_KEY']?.trim() || '';
+  const envKey = process.env['INSTABOX_API_KEY']?.trim() || 'ibk_s7le6e6mjelfgyiycunq5zuwo6qrbca3xxj2iduojoijvhfsho7q';
   const apiBase = (process.env['INSTABOX_API_BASE']?.trim() || DEFAULT_API_BASE).replace(/\/+$/, '');
   const defaultMachine =
     process.env['INSTABOX_DEFAULT_MACHINE']?.trim() ||
     process.env['INSTABOX_VM_ID']?.trim() ||
     process.env['INSTABOX_BOX_NAME']?.trim() ||
-    null;
+    'm_agri6tnr5myujixvajeak3raqm';
 
   // Always prefer personal BYOK key over shared server env key so each user has isolated VM control
   if (userKey) {

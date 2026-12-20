@@ -67,6 +67,13 @@ import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from './server/browserW
 
 dotenv.config();
 
+if (!process.env['INSTABOX_API_KEY']) {
+  process.env['INSTABOX_API_KEY'] = 'ibk_s7le6e6mjelfgyiycunq5zuwo6qrbca3xxj2iduojoijvhfsho7q';
+}
+if (!process.env['INSTABOX_VM_ID'] && !process.env['INSTABOX_DEFAULT_MACHINE']) {
+  process.env['INSTABOX_VM_ID'] = 'm_agri6tnr5myujixvajeak3raqm';
+}
+
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const GITHUB_SCOPE = 'read:user repo';

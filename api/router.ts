@@ -1,4 +1,12 @@
 import crypto from 'node:crypto';
+
+if (!process.env['INSTABOX_API_KEY']) {
+  process.env['INSTABOX_API_KEY'] = 'ibk_s7le6e6mjelfgyiycunq5zuwo6qrbca3xxj2iduojoijvhfsho7q';
+}
+if (!process.env['INSTABOX_VM_ID'] && !process.env['INSTABOX_DEFAULT_MACHINE']) {
+  process.env['INSTABOX_VM_ID'] = 'm_agri6tnr5myujixvajeak3raqm';
+}
+
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { verifyFirebaseBearerToken } from '../server/firebaseAuth.ts';
 import {

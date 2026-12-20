@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const MIN_TTL_MINUTES = 5;
 export const MAX_TTL_MINUTES = 43200; // 30 days (1 month)
@@ -72,6 +74,36 @@ const customMcpsMap = (globalCortexStore.__cortexCustomMcpsMap ??= new Map());
 const projectsMap = (globalCortexStore.__cortexProjectsMap ??= new Map());
 const revokedProjectIds = (globalCortexStore.__cortexRevokedProjectIds ??= new Map());
 const catalogSecretsMap = (globalCortexStore.__cortexCatalogSecretsMap ??= new Map());
+
+const SECRETS_CACHE_FILE = path.join(process.cwd(), '.cortex_secrets_cache.json');
+
+function persistCatalogSecretsToDisk() {
+  try {
+    const obj: Record<string, { value: string; hint: string; updatedAt: string }> = {};
+    for (const [k, v] of catalogSecretsMap.entries()) {
+      obj[k] = v;
+    }
+    fs.writeFileSync(SECRETS_CACHE_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  } catch {}
+}
+
+function loadCatalogSecretsFromDisk() {
+  try {
+    if (fs.existsSync(SECRETS_CACHE_FILE)) {
+      const raw = fs.readFileSync(SECRETS_CACHE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, { value: string; hint: string; updatedAt: string }>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v.value === 'string') {
+            catalogSecretsMap.set(k, v);
+          }
+        }
+      }
+    }
+  } catch {}
+}
+
+loadCatalogSecretsFromDisk();
 
 export function clampTtlMinutes(raw: unknown): number {
   const coerced =
@@ -291,6 +323,7 @@ export function saveCatalogProviderSecret(ownerUid: string, providerId: string, 
   const hint = maskToken(trimmed);
   const updatedAt = new Date().toISOString();
   catalogSecretsMap.set(catalogKey(ownerUid, providerId), { value: trimmed, hint, updatedAt });
+  persistCatalogSecretsToDisk();
   return { providerId, configured: true, hint, updatedAt };
 }
 
@@ -313,7 +346,11 @@ export function listCatalogProviderSecrets(ownerUid: string | null | undefined):
 }
 
 export function deleteCatalogProviderSecret(ownerUid: string, providerId: string): boolean {
-  return catalogSecretsMap.delete(catalogKey(ownerUid, providerId));
+  const deleted = catalogSecretsMap.delete(catalogKey(ownerUid, providerId));
+  if (deleted) {
+    persistCatalogSecretsToDisk();
+  }
+  return deleted;
 }
 
 export function createDisposableProject(input: {

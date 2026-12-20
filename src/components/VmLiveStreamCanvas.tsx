@@ -30,6 +30,7 @@ export function VmLiveStreamCanvas({
   launchingIde = false,
 }: VmLiveStreamCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const rfbRef = useRef<RFB | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
@@ -39,6 +40,13 @@ export function VmLiveStreamCanvas({
   const [attempt, setAttempt] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showTrackpad, setShowTrackpad] = useState(false);
+  const [vmCursor, setVmCursor] = useState<{ xPct: number; yPct: number; active: boolean }>({
+    xPct: 50,
+    yPct: 50,
+    active: false,
+  });
+  const LOGICAL_W = 1280;
+  const LOGICAL_H = 800;
 
   useEffect(() => {
     const onFsChange = () => {
@@ -113,7 +121,7 @@ export function VmLiveStreamCanvas({
       rfb.focusOnClick = true;
       rfb.scaleViewport = true;
       rfb.resizeSession = false;
-      rfb.showDotCursor = true;
+      rfb.showDotCursor = false;
       rfb.background = '#050505';
       rfbRef.current = rfb;
 
@@ -190,12 +198,30 @@ export function VmLiveStreamCanvas({
       sendKey?: (keysym: number, code: string, down?: boolean) => void;
     } | null;
 
+  const updateCursorFromClient = (clientX: number, clientY: number) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const xPct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
+    setVmCursor({ xPct, yPct, active: true });
+  };
+
+  const updateCursorFromLogical = (x: number, y: number) => {
+    const xPct = Math.max(0, Math.min(100, (x / LOGICAL_W) * 100));
+    const yPct = Math.max(0, Math.min(100, (y / LOGICAL_H) * 100));
+    setVmCursor({ xPct, yPct, active: true });
+  };
+
   const handlePadMove = (x: number, y: number) => {
+    updateCursorFromLogical(x, y);
     const rfb = getRfbWire();
     rfb?._sendMouse?.(x, y, 0);
   };
 
   const handlePadClick = (x: number, y: number, button: 1 | 2 | 4, doubleClick = false) => {
+    updateCursorFromLogical(x, y);
     const rfb = getRfbWire();
     if (!rfb?._sendMouse) return;
     rfb._sendMouse(x, y, button);
@@ -209,6 +235,7 @@ export function VmLiveStreamCanvas({
   };
 
   const handlePadScroll = (x: number, y: number, deltaY: number) => {
+    updateCursorFromLogical(x, y);
     const rfb = getRfbWire();
     if (!rfb?._sendMouse) return;
     // RFB button mask: 8 = wheel up, 16 = wheel down
@@ -347,12 +374,60 @@ export function VmLiveStreamCanvas({
 
       {/* Interactive noVNC Canvas Stage */}
       <div
-        className={`relative w-full bg-[#050505] ${
-          isFullscreen ? 'flex-1 h-full' : 'h-[420px] sm:h-[540px]'
-        }`}
-        onClick={() => rfbRef.current?.focus()}
+        ref={stageRef}
+        className={`relative w-full bg-[#050505] overflow-hidden ${
+          status === 'connected' ? 'vm-stage-cursor-none' : ''
+        } ${isFullscreen ? 'flex-1 h-full' : 'h-[360px] sm:h-[540px]'}`}
+        onPointerEnter={(e) => {
+          if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
+        }}
+        onPointerMove={(e) => {
+          if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
+        }}
+        onPointerDown={(e) => {
+          if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'mouse' && !showTrackpad) {
+            setVmCursor((prev) => ({ ...prev, active: false }));
+          }
+        }}
+        onClick={(e) => {
+          if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
+          rfbRef.current?.focus();
+        }}
       >
         <div ref={containerRef} className="w-full h-full" />
+
+        {/* Strictly clamped pure-white VM pointer (never leaves the VM canvas bounds) */}
+        {status === 'connected' && (vmCursor.active || showTrackpad) && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute z-20 will-change-transform"
+            style={{
+              left: `${vmCursor.xPct}%`,
+              top: `${vmCursor.yPct}%`,
+              transform: 'translate(-2px, -2px)',
+            }}
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.85))' }}
+            >
+              <path
+                d="M4 3L19.5 11.2L12.1 13.1L9.2 20L4 3Z"
+                fill="#FFFFFF"
+                stroke="#0A0A0A"
+                strokeWidth="1.5"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </div>
+        )}
 
         {status !== 'connected' && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70 text-center px-6">

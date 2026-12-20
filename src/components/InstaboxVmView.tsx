@@ -70,9 +70,9 @@ type VmTab = 'desktop' | 'terminal' | 'browser' | 'files' | 'system';
 const INPUT_CLS =
   'h-9 px-3 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-[13px] text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:border-black dark:focus:border-neutral-500';
 const BTN_PRIMARY =
-  'h-9 px-3.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-[12px] font-medium hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap';
+  'h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-md bg-black dark:bg-white text-white dark:text-black text-[11.5px] sm:text-[12px] font-medium hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap';
 const BTN_SECONDARY =
-  'h-9 px-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0a] text-black dark:text-white text-[12px] font-medium hover:border-black dark:hover:border-neutral-500 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap';
+  'h-8 sm:h-9 px-2.5 sm:px-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0a] text-black dark:text-white text-[11.5px] sm:text-[12px] font-medium hover:border-black dark:hover:border-neutral-500 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap';
 
 function formatMemGiB(memMiB?: number): string {
   if (!memMiB || memMiB <= 0) return '—';
@@ -621,22 +621,22 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-white dark:bg-black overflow-y-auto">
-      <div className="max-w-6xl w-full mx-auto px-5 py-6 space-y-6">
+      <div className="max-w-6xl w-full mx-auto px-3.5 sm:px-5 py-4 sm:py-6 pb-8 space-y-4 sm:space-y-6">
         {/* Header */}
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-neutral-200 dark:border-neutral-800 pb-5">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4 border-b border-neutral-200 dark:border-neutral-800 pb-4 sm:pb-5">
           <div className="space-y-1">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-md bg-black dark:bg-white text-white dark:text-black flex items-center justify-center shrink-0">
-                <Monitor size={17} />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-md bg-black dark:bg-white text-white dark:text-black flex items-center justify-center shrink-0">
+                <Monitor size={15} />
               </div>
-              <h1 className="text-[20px] font-semibold tracking-tight text-black dark:text-white">
+              <h1 className="text-[17px] sm:text-[20px] font-semibold tracking-tight text-black dark:text-white">
                 VM Studio · InstaBox
               </h1>
-              <span className="text-[11px] font-mono text-neutral-500 border border-neutral-200 dark:border-neutral-800 rounded px-1.5 py-0.5">
+              <span className="text-[10.5px] font-mono text-neutral-500 border border-neutral-200 dark:border-neutral-800 rounded px-1.5 py-0.5 whitespace-nowrap">
                 MCP vm.*
               </span>
             </div>
-            <p className="text-[13px] text-neutral-500">
+            <p className="text-[12px] sm:text-[13px] text-neutral-500 leading-relaxed">
               Direct Linux cloud VM control — bash terminal, X11 desktop, live stream, Playwright browser automation, and vision computer use exposed through <code className="font-mono text-black dark:text-white">/api/mcp</code>.
             </p>
           </div>
@@ -701,43 +701,43 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
 
         {/* Active machine summary strip */}
         {activeMachine && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a]">
-              <div className="text-[11px] font-mono text-neutral-500">STATE</div>
-              <div className="text-[14px] font-medium text-black dark:text-white mt-0.5 capitalize">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+            <div className="p-2.5 sm:p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] min-w-0">
+              <div className="text-[10.5px] font-mono text-neutral-500">STATE</div>
+              <div className="text-[13px] sm:text-[14px] font-medium text-black dark:text-white mt-0.5 capitalize truncate">
                 {activeMachine.state || 'unknown'}
               </div>
             </div>
-            <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a]">
-              <div className="text-[11px] font-mono text-neutral-500">COMPUTE</div>
-              <div className="text-[14px] font-medium text-black dark:text-white mt-0.5 font-mono">
+            <div className="p-2.5 sm:p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] min-w-0">
+              <div className="text-[10.5px] font-mono text-neutral-500">COMPUTE</div>
+              <div className="text-[13px] sm:text-[14px] font-medium text-black dark:text-white mt-0.5 font-mono truncate">
                 {activeMachine.spec?.vcpus ?? 4} vCPU · {formatMemGiB(activeMachine.spec?.memMiB)}
               </div>
             </div>
-            <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a]">
-              <div className="text-[11px] font-mono text-neutral-500">DISK</div>
-              <div className="text-[14px] font-medium text-black dark:text-white mt-0.5 font-mono">
+            <div className="p-2.5 sm:p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] min-w-0">
+              <div className="text-[10.5px] font-mono text-neutral-500">DISK</div>
+              <div className="text-[13px] sm:text-[14px] font-medium text-black dark:text-white mt-0.5 font-mono truncate">
                 {activeMachine.spec?.diskGiB ?? 20} GiB
               </div>
             </div>
-              <div className="p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[11px] font-mono text-neutral-500">KEY SOURCE</div>
-                  <div className="text-[14px] font-medium text-black dark:text-white mt-0.5 font-mono">
-                    {configSource === 'user_secret' ? 'Personal Key (BYOK)' : configSource === 'env' ? 'Server Env' : 'Unset'}
-                  </div>
+            <div className="p-2.5 sm:p-3 rounded-md border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <div className="text-[10.5px] font-mono text-neutral-500">KEY SOURCE</div>
+                <div className="text-[12.5px] sm:text-[14px] font-medium text-black dark:text-white mt-0.5 font-mono truncate">
+                  {configSource === 'user_secret' ? 'Personal (BYOK)' : configSource === 'env' ? 'Server Env' : 'Unset'}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowKeyManager((v) => !v)}
-                  className="h-7 px-2.5 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white cursor-pointer"
-                >
-                  <KeyRound size={11} className="inline mr-1" />
-                  Manage Key
-                </button>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowKeyManager((v) => !v)}
+                className="h-7 px-2 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white cursor-pointer inline-flex items-center justify-center gap-1 shrink-0 whitespace-nowrap self-start sm:self-center"
+              >
+                <KeyRound size={11} />
+                Manage Key
+              </button>
             </div>
-          )}
+          </div>
+        )}
 
         {configured && showKeyManager && (
           <form
@@ -826,7 +826,7 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
         {/* Navigation Tabs */}
         {configured && (
           <>
-            <div className="flex flex-wrap items-center gap-1 border-b border-neutral-200 dark:border-neutral-800">
+            <div className="flex flex-nowrap overflow-x-auto items-center gap-1 border-b border-neutral-200 dark:border-neutral-800">
               {(
                 [
                   { id: 'desktop', label: 'Desktop & Computer Use', icon: MousePointerClick },
@@ -847,13 +847,13 @@ export function InstaboxVmView({ getFreshIdToken, onNavigate }: InstaboxVmViewPr
                       if (tab.id === 'files') void handleLoadFiles();
                       if (tab.id === 'system') void handleLoadSystem();
                     }}
-                    className={`px-3.5 py-2.5 text-[12.5px] font-medium flex items-center gap-1.5 border-b-2 -mb-px transition-colors cursor-pointer ${
+                    className={`px-3 py-2 text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       active
                         ? 'border-black dark:border-white text-black dark:text-white'
                         : 'border-transparent text-neutral-500 hover:text-black dark:hover:text-white'
                     }`}
                   >
-                    <Icon size={14} />
+                    <Icon size={13} />
                     {tab.label}
                   </button>
                 );

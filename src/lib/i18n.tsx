@@ -138,7 +138,7 @@ const DICTIONARY: Record<CortexLang, Record<TranslationKey, string>> = {
     'playground.baseUrl': 'Endpoint Base URL',
     'playground.customHeader': 'Auth Header (optional)',
     'playground.promptPlaceholder':
-      'Ask the agent to inspect your VM, edit Cortex Studio files, run builds, browse localhost, or invoke any MCP tool...',
+      'Ask Cortex AI to run tools, VM, or IDE...',
     'playground.send': 'Run Agent',
     'playground.stop': 'Stop',
     'playground.toolsParity': 'Tool Parity',
@@ -221,7 +221,7 @@ const DICTIONARY: Record<CortexLang, Record<TranslationKey, string>> = {
     'playground.baseUrl': 'এন্ডপয়েন্ট বেস URL',
     'playground.customHeader': 'অথ হেডার (ঐচ্ছিক)',
     'playground.promptPlaceholder':
-      'ভিএম পরীক্ষা করতে, কর্টেক্স স্টুডিওর ফাইল সম্পাদনা করতে, বিল্ড চালাতে বা যেকোনো MCP টুল ব্যবহার করতে লিখুন...',
+      'VM, IDE বা MCP টুল চালাতে নির্দেশ লিখুন...',
     'playground.send': 'রান করুন',
     'playground.stop': 'থামান',
     'playground.toolsParity': 'টুল অ্যাক্সেস',
@@ -304,7 +304,7 @@ const DICTIONARY: Record<CortexLang, Record<TranslationKey, string>> = {
     'playground.baseUrl': 'URL base del endpoint',
     'playground.customHeader': 'Cabecera Auth (opcional)',
     'playground.promptPlaceholder':
-      'Pide al agente inspeccionar tu VM, editar archivos de Cortex Studio, compilar, probar localhost o ejecutar cualquier herramienta MCP...',
+      'Pide ejecutar herramientas, VM o IDE...',
     'playground.send': 'Ejecutar',
     'playground.stop': 'Detener',
     'playground.toolsParity': 'Paridad de tools',

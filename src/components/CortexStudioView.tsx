@@ -337,7 +337,9 @@ export function CortexStudioView({
   const [leftPanel, setLeftPanel] = useState<LeftPanel>('explorer');
   const [bottomTab, setBottomTab] = useState<BottomTab>('terminal');
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
-  const [bottomDockExpanded, setBottomDockExpanded] = useState(true);
+  const [bottomDockExpanded, setBottomDockExpanded] = useState(
+    () => typeof window === 'undefined' || window.innerWidth >= 768,
+  );
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
@@ -1236,11 +1238,12 @@ export function CortexStudioView({
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white dark:bg-black text-black dark:text-[#ededed]">
       {/* Top IDE Toolbar */}
-      <header className="h-12 px-3 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 pr-2 border-r border-neutral-200 dark:border-neutral-800">
-            <Code2 size={15} />
-            <span className="text-xs font-semibold tracking-tight whitespace-nowrap">Cortex Studio</span>
+      <header className="h-10 sm:h-12 px-2 sm:px-3 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 overflow-x-auto">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
+          <div className="flex items-center gap-1.5 pr-1.5 sm:pr-2 border-r border-neutral-200 dark:border-neutral-800 shrink-0">
+            <Code2 size={14} />
+            <span className="hidden sm:inline text-xs font-semibold tracking-tight whitespace-nowrap">Cortex Studio</span>
+            <span className="sm:hidden text-[11px] font-semibold tracking-tight whitespace-nowrap">Studio</span>
           </div>
 
           {/* Workspace Switcher */}
@@ -1254,7 +1257,7 @@ export function CortexStudioView({
               setActivePath(null);
               void loadWorkspaceDetails(id);
             }}
-            className="h-7 px-2 rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-black dark:text-white focus:outline-none"
+            className="h-7 px-1.5 sm:px-2 max-w-[140px] sm:max-w-[240px] truncate rounded-md bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-[11px] sm:text-xs font-mono text-black dark:text-white focus:outline-none"
           >
             {workspaces.length === 0 ? (
               <option value="">No workspaces yet</option>
@@ -1270,10 +1273,11 @@ export function CortexStudioView({
           <button
             type="button"
             onClick={() => setShowNewWsModal(true)}
-            className="h-7 px-2.5 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="h-7 px-2 sm:px-2.5 rounded-md bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus size={12} />
-            New Workspace
+            <span>New</span>
+            <span className="hidden sm:inline"> Workspace</span>
           </button>
 
           {activeWsId && (
@@ -2068,20 +2072,20 @@ export function CortexStudioView({
                   </div>
                 </div>
               ) : (
-                <div className="flex-1 flex items-center justify-center p-8 text-center">
-                  <div className="max-w-md space-y-3">
-                    <Code2 size={28} className="mx-auto text-neutral-400" />
-                    <h2 className="text-base font-medium text-black dark:text-white">
+                <div className="flex-1 flex items-center justify-center p-4 sm:p-8 text-center overflow-y-auto">
+                  <div className="max-w-md space-y-2 sm:space-y-3">
+                    <Code2 size={24} className="mx-auto text-neutral-400" />
+                    <h2 className="text-sm sm:text-base font-medium text-black dark:text-white">
                       Cortex Studio · Shared VM Workspace
                     </h2>
-                    <p className="text-xs leading-relaxed text-neutral-500">
+                    <p className="text-[11.5px] sm:text-xs leading-relaxed text-neutral-500">
                       Every file created, edited, compiled, or previewed here lives on your VM under per-user isolation and stays immediately synchronized with all `studio_*` MCP tools.
                     </p>
-                    <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                    <div className="pt-1.5 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
                       <button
                         type="button"
                         onClick={() => setShowNewWsModal(true)}
-                        className="h-8 px-3 rounded-md bg-black dark:bg-white text-white dark:text-black text-xs font-medium cursor-pointer"
+                        className="h-8 px-2.5 sm:px-3 rounded-md bg-black dark:bg-white text-white dark:text-black text-[11.5px] sm:text-xs font-medium cursor-pointer"
                       >
                         New Workspace
                       </button>
@@ -2089,14 +2093,14 @@ export function CortexStudioView({
                         type="button"
                         disabled={ideBusy}
                         onClick={() => void handleLaunchIdeOnDesktop()}
-                        className="h-8 px-3 rounded-md border border-neutral-200 dark:border-neutral-800 text-xs font-medium cursor-pointer disabled:opacity-40"
+                        className="h-8 px-2.5 sm:px-3 rounded-md border border-neutral-200 dark:border-neutral-800 text-[11.5px] sm:text-xs font-medium cursor-pointer disabled:opacity-40"
                       >
                         {ideBusy ? 'Launching...' : 'Launch IDE on VM Desktop'}
                       </button>
                       <button
                         type="button"
                         onClick={() => setLeftPanel('runtime')}
-                        className="h-8 px-3 rounded-md border border-neutral-200 dark:border-neutral-800 text-xs font-medium cursor-pointer"
+                        className="h-8 px-2.5 sm:px-3 rounded-md border border-neutral-200 dark:border-neutral-800 text-[11.5px] sm:text-xs font-medium cursor-pointer"
                       >
                         OpenVSCode Runtime
                       </button>
@@ -2155,7 +2159,7 @@ export function CortexStudioView({
           {/* Collapsible Bottom Dock (Terminal / Problems / Output / Previews / Audit) */}
           <div
             className={`${
-              bottomDockExpanded ? 'h-48 sm:h-52' : 'h-9'
+              bottomDockExpanded ? 'h-36 sm:h-52' : 'h-9'
             } border-t border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex flex-col shrink-0 transition-[height] duration-150`}
           >
             <div className="h-9 px-2.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 overflow-x-auto">

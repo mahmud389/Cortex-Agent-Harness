@@ -525,11 +525,11 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
   return (
     <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white dark:bg-black">
       {/* Top Bar */}
-      <header className="px-4 sm:px-6 py-3 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-3 shrink-0">
+      <header className="px-3 sm:px-6 py-2 sm:py-3 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Sparkles size={15} className="text-black dark:text-white shrink-0" />
-            <h1 className="text-[15px] font-semibold tracking-tight text-black dark:text-white truncate">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Sparkles size={14} className="text-black dark:text-white shrink-0" />
+            <h1 className="text-[13.5px] sm:text-[15px] font-semibold tracking-tight text-black dark:text-white truncate">
               {t('playground.title')}
             </h1>
             {maskedKeys[provider] && (
@@ -540,23 +540,23 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowConfig((v) => !v)}
-            className="h-8 px-2.5 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black text-[11px] sm:text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
-            <KeyRound size={13} />
+            <KeyRound size={12} />
             <span className="hidden sm:inline">{providerMeta.name}</span>
-            {showConfig ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            {showConfig ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           </button>
           <button
             type="button"
             onClick={() => setInspectorOpen((v) => !v)}
-            className="h-8 px-2.5 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black text-[11px] sm:text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             title="Toggle inspector"
           >
-            {inspectorOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            {inspectorOpen ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
             <span className="hidden md:inline">{t('playground.liveLogs')}</span>
           </button>
         </div>
@@ -564,9 +564,9 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
 
       {/* Collapsible BYOK Provider Bar */}
       {showConfig && (
-        <section className="px-4 sm:px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa]/70 dark:bg-[#080809] space-y-3 shrink-0">
+        <section className="px-3 sm:px-6 py-2.5 sm:py-3.5 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa]/70 dark:bg-[#080809] space-y-2 sm:space-y-2.5 shrink-0">
           {/* Provider Strip */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
             {PROVIDERS.map((p) => {
               const active = provider === p.id;
               const ok = validated[p.id];
@@ -578,21 +578,21 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                     setProvider(p.id);
                     setConfigMsg(null);
                   }}
-                  className={`h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer whitespace-nowrap border ${
+                  className={`h-7 sm:h-8 px-2.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer whitespace-nowrap border ${
                     active
                       ? 'bg-black text-white border-black dark:bg-white dark:text-black dark:border-white'
                       : 'bg-white dark:bg-[#0d0d0f] border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600'
                   }`}
                 >
                   <span>{p.name}</span>
-                  {ok && <CheckCircle2 size={12} className={active ? 'text-emerald-400 dark:text-emerald-600' : 'text-emerald-500'} />}
+                  {ok && <CheckCircle2 size={11} className={active ? 'text-emerald-400 dark:text-emerald-600' : 'text-emerald-500'} />}
                 </button>
               );
             })}
           </div>
 
           {/* Key + Model Row */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
             <div className="md:col-span-5 relative flex items-center">
               <input
                 type={showKey ? 'text' : 'password'}
@@ -604,50 +604,50 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                 }}
                 placeholder={`${providerMeta.name} ${providerMeta.placeholder}`}
                 autoComplete="off"
-                className="w-full h-9 pl-3 pr-9 rounded-lg bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:border-black dark:focus:border-neutral-500"
+                className="w-full h-8 sm:h-9 pl-2.5 pr-8 rounded-lg bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-[11.5px] sm:text-xs font-mono text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:border-black dark:focus:border-neutral-500"
               />
               <button
                 type="button"
                 onClick={() => setShowKey((s) => !s)}
-                className="absolute right-2.5 text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
+                className="absolute right-2 text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
                 aria-label="Toggle API key visibility"
               >
-                {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                {showKey ? <EyeOff size={13} /> : <Eye size={13} />}
               </button>
             </div>
 
-            <div className="md:col-span-4">
-              <input
-                list={`models-${provider}`}
-                value={activeModel}
-                onChange={(e) =>
-                  setSelectedModels((prev) => ({ ...prev, [provider]: e.target.value }))
-                }
-                placeholder={t('playground.model')}
-                className="w-full h-9 px-3 rounded-lg bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:border-black dark:focus:border-neutral-500"
-              />
-              <datalist id={`models-${provider}`}>
-                {activeModels.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </div>
+            <div className="md:col-span-7 flex items-center gap-1.5 sm:gap-2">
+              <div className="flex-1 min-w-0">
+                <input
+                  list={`models-${provider}`}
+                  value={activeModel}
+                  onChange={(e) =>
+                    setSelectedModels((prev) => ({ ...prev, [provider]: e.target.value }))
+                  }
+                  placeholder={t('playground.model')}
+                  className="w-full h-8 sm:h-9 px-2.5 rounded-lg bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 text-[11.5px] sm:text-xs font-mono text-black dark:text-white placeholder:text-neutral-400 focus:outline-none focus:border-black dark:focus:border-neutral-500"
+                />
+                <datalist id={`models-${provider}`}>
+                  {activeModels.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </div>
 
-            <div className="md:col-span-3 flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => void handleValidate()}
                 disabled={validating || !activeKey.trim()}
-                className="flex-1 h-9 px-3 rounded-lg bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                className="h-8 sm:h-9 px-3 rounded-lg bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-[11.5px] sm:text-xs font-medium inline-flex items-center justify-center gap-1 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
               >
                 {validating ? (
                   <>
-                    <Loader2 size={13} className="animate-spin" />
+                    <Loader2 size={12} className="animate-spin" />
                     {t('playground.validating')}
                   </>
                 ) : isVerified ? (
                   <>
-                    <CheckCircle2 size={13} />
+                    <CheckCircle2 size={12} />
                     {t('playground.validated')}
                   </>
                 ) : (
@@ -658,10 +658,10 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                 <button
                   type="button"
                   onClick={handleClearKey}
-                  className="h-9 w-9 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black text-neutral-500 hover:text-red-500 flex items-center justify-center cursor-pointer shrink-0"
+                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black text-neutral-500 hover:text-red-500 flex items-center justify-center cursor-pointer shrink-0"
                   title={t('playground.clearKey')}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={12} />
                 </button>
               )}
             </div>
@@ -703,10 +703,10 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
           )}
 
           {/* Tool Parity Toggles + Validation Note */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-neutral-500 mr-1 inline-flex items-center gap-1">
-                <Wrench size={11} />
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 max-w-full">
+              <span className="text-[10.5px] font-medium text-neutral-500 mr-0.5 inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+                <Wrench size={10} />
                 {t('playground.toolsParity')} ({totalTools || '300+'}):
               </span>
               {TOOL_GROUPS.map((g) => {
@@ -716,7 +716,7 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                     key={g.id}
                     type="button"
                     onClick={() => toggleGroup(g.id)}
-                    className={`h-6 px-2 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`h-6 px-2 rounded-md text-[10.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       on
                         ? 'border-neutral-400 dark:border-neutral-600 bg-neutral-100 dark:bg-neutral-900 text-black dark:text-white'
                         : 'border-neutral-200 dark:border-neutral-800 text-neutral-400'
@@ -729,7 +729,7 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
             </div>
             {configMsg && (
               <span
-                className={`text-[11.5px] font-medium ${
+                className={`text-[11px] font-medium ${
                   configMsg.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                 }`}
               >
@@ -744,19 +744,19 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Conversation & Tool Stream */}
         <div className="flex-1 flex flex-col min-w-0">
-          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 pb-28 md:pb-6 space-y-4">
+          <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-3 sm:py-5 pb-4 md:pb-6 space-y-3 sm:space-y-4">
             {entries.length === 0 ? (
-              <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center max-w-xl mx-auto px-4 space-y-3">
-                <div className="w-11 h-11 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0d0d0f] flex items-center justify-center">
-                  <Layers size={20} className="text-black dark:text-white" />
+              <div className="h-full min-h-0 flex flex-col items-center justify-center text-center max-w-xl mx-auto px-2 sm:px-4 py-3 sm:py-8 space-y-2 sm:space-y-3">
+                <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0d0d0f] flex items-center justify-center shrink-0">
+                  <Layers size={18} className="text-black dark:text-white" />
                 </div>
-                <h2 className="text-lg font-semibold tracking-tight text-black dark:text-white">
+                <h2 className="text-[15px] sm:text-lg font-semibold tracking-tight text-black dark:text-white">
                   {t('playground.emptyTitle')}
                 </h2>
-                <p className="text-xs sm:text-[13px] text-neutral-500 leading-relaxed">
+                <p className="text-[11.5px] sm:text-[13px] text-neutral-500 leading-relaxed max-w-md">
                   {t('playground.emptyBody')}
                 </p>
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 pt-1">
                   {[
                     'Introduce yourself and check VM status',
                     'List my Cortex Studio workspaces and files',
@@ -859,8 +859,8 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
           </div>
 
           {/* Prompt Composer */}
-          <div className="px-4 sm:px-6 py-3 pb-20 md:pb-4 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black shrink-0">
-            <div className="max-w-3xl mx-auto flex items-end gap-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0c0c0e] p-2 focus-within:border-black dark:focus-within:border-neutral-500 transition-colors">
+          <div className="px-3 sm:px-6 py-2.5 md:py-3 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-black shrink-0">
+            <div className="max-w-3xl mx-auto flex items-center gap-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0c0c0e] p-1.5 sm:p-2 focus-within:border-black dark:focus-within:border-neutral-500 transition-colors">
               <textarea
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
@@ -872,13 +872,13 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                 }}
                 rows={1}
                 placeholder={t('playground.promptPlaceholder')}
-                className="flex-1 bg-transparent px-2 py-1.5 text-[13px] text-black dark:text-white placeholder:text-neutral-400 resize-none focus:outline-none max-h-32"
+                className="flex-1 min-h-[34px] bg-transparent px-2 py-1.5 text-[12.5px] sm:text-[13px] leading-snug text-black dark:text-white placeholder:text-neutral-400 resize-none focus:outline-none max-h-28 overflow-y-auto"
               />
               {running ? (
                 <button
                   type="button"
                   onClick={handleStop}
-                  className="h-9 px-3 rounded-lg bg-red-600 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-red-600 text-white text-[11.5px] sm:text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <Square size={12} />
                   <span>{t('playground.stop')}</span>
@@ -888,9 +888,9 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                   type="button"
                   onClick={() => void handleRun()}
                   disabled={!prompt.trim()}
-                  className="h-9 px-3.5 rounded-lg bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-35 cursor-pointer shrink-0"
+                  className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg bg-black hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-black text-[11.5px] sm:text-xs font-medium inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer shrink-0 whitespace-nowrap"
                 >
-                  <ArrowUp size={14} />
+                  <ArrowUp size={13} />
                   <span>{t('playground.send')}</span>
                 </button>
               )}

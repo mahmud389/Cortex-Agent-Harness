@@ -25,10 +25,10 @@ export function MobileLiquidDock({
 
   return (
     <nav
-      className="md:hidden fixed bottom-2.5 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,410px)] pb-[env(safe-area-inset-bottom)] pointer-events-none"
+      className="md:hidden fixed bottom-1.5 left-1/2 -translate-x-1/2 z-40 w-[min(95vw,410px)] pb-[env(safe-area-inset-bottom)] pointer-events-none"
       aria-label="Mobile quick navigation"
     >
-      <div className="liquid-glass-dock pointer-events-auto h-14 px-1.5 rounded-2xl flex items-center justify-between gap-0.5">
+      <div className="liquid-glass-dock pointer-events-auto h-12 px-1 rounded-2xl flex items-center justify-between gap-0.5">
         {items.map((item) => {
           const Icon = item.icon;
           const active = activeView === item.id;
@@ -37,14 +37,14 @@ export function MobileLiquidDock({
               key={item.id}
               type="button"
               onClick={() => onSelectView(item.id)}
-              className={`min-h-[44px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer active:scale-95 ${
+              className={`min-h-[40px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer active:scale-95 ${
                 active
                   ? 'bg-black text-white dark:bg-white dark:text-black shadow-sm'
                   : 'text-neutral-600 dark:text-neutral-300 hover:bg-black/5 dark:hover:bg-white/10'
               }`}
             >
-              <Icon size={17} strokeWidth={active ? 2.2 : 1.85} />
-              <span className="text-[10px] font-medium leading-none tracking-tight whitespace-nowrap">
+              <Icon size={15} strokeWidth={active ? 2.2 : 1.85} />
+              <span className="text-[9.5px] font-medium leading-none tracking-tight whitespace-nowrap">
                 {item.label}
               </span>
             </button>
@@ -54,11 +54,11 @@ export function MobileLiquidDock({
         <button
           type="button"
           onClick={onOpenMenu}
-          className="min-h-[44px] w-12 shrink-0 rounded-xl flex flex-col items-center justify-center gap-0.5 text-neutral-600 dark:text-neutral-300 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer active:scale-95"
+          className="min-h-[40px] w-11 shrink-0 rounded-xl flex flex-col items-center justify-center gap-0.5 text-neutral-600 dark:text-neutral-300 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer active:scale-95"
           aria-label={t('dock.menu')}
         >
-          <Menu size={17} strokeWidth={1.85} />
-          <span className="text-[10px] font-medium leading-none tracking-tight whitespace-nowrap">
+          <Menu size={15} strokeWidth={1.85} />
+          <span className="text-[9.5px] font-medium leading-none tracking-tight whitespace-nowrap">
             {t('dock.menu')}
           </span>
         </button>

@@ -452,7 +452,7 @@ function AppInner() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-white dark:bg-black text-black dark:text-[#ededed]">
+    <div className="flex h-dvh w-screen overflow-hidden bg-white dark:bg-black text-black dark:text-[#ededed]">
       <Sidebar
         activeView={activeView}
         onSelectView={selectView}
@@ -475,16 +475,16 @@ function AppInner() {
         userEmail={userEmail}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        {/* Compact Mobile Header Bar (<= 48px to keep total sticky chrome <= 15%) */}
-        <div className="md:hidden h-11 px-3 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa]/90 dark:bg-[#0a0a0a]/90 backdrop-blur-md flex items-center justify-between shrink-0 z-30">
+      <div className="flex-1 flex flex-col min-w-0 h-dvh overflow-hidden">
+        {/* Compact Mobile Header Bar (<= 44px to maximize viewport room) */}
+        <div className="md:hidden h-10 px-2.5 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa]/90 dark:bg-[#0a0a0a]/90 backdrop-blur-md flex items-center justify-between shrink-0 z-30">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
-            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-md text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-900 cursor-pointer"
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-md text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-900 cursor-pointer"
             aria-label="Open navigation menu"
           >
-            <Menu size={18} />
+            <Menu size={17} />
           </button>
           <CortexLogo size="sm" />
           <button
@@ -494,14 +494,14 @@ function AppInner() {
               const next = order[(order.indexOf(lang) + 1) % order.length];
               setLang(next);
             }}
-            className="h-7 px-2 rounded-md border border-neutral-200 dark:border-neutral-800 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer whitespace-nowrap"
+            className="h-6.5 px-2 rounded-md border border-neutral-200 dark:border-neutral-800 text-[10.5px] font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer whitespace-nowrap"
             aria-label={t('nav.language')}
           >
             {lang === 'en' ? 'EN' : lang === 'bn' ? 'বাংলা' : 'ES'}
           </button>
         </div>
 
-        <div className="flex-1 flex min-h-0 overflow-hidden pb-16 md:pb-0">
+        <div className="flex-1 flex min-h-0 overflow-hidden pb-[calc(60px+env(safe-area-inset-bottom))] md:pb-0">
 
       {activeView === 'overview' && (
         <OverviewDashboard

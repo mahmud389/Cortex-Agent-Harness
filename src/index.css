@@ -58,6 +58,19 @@
   }
 }
 
+/* Gently zoom out UI density on narrow mobile viewports (e.g. OPPO Reno 13) */
+@media (max-width: 640px) {
+  html {
+    font-size: 14px;
+  }
+}
+
+/* Hide OS/noVNC cursor strictly inside the connected VM stage so our clamped white cursor is the single crisp pointer */
+.vm-stage-cursor-none,
+.vm-stage-cursor-none * {
+  cursor: none !important;
+}
+
 /* Specular monochrome Cortex logo mark */
 .cortex-logo-mark {
   position: relative;

@@ -3276,10 +3276,10 @@ WORKSPACES_ROOT="/data/cortex-workspaces"
 RUNTIME_ROOT="/data/cortex-runtime"
 TOKEN_FILE="\${RUNTIME_ROOT}/sessions/ide-connection.token"
 PID_FILE="\${RUNTIME_ROOT}/processes/cortex-studio-ide.pid"
-mkdir -p "\${STUDIO_ROOT}/logs" "\${STUDIO_ROOT}/configuration/gui-profile" "\${WORKSPACES_ROOT}/projects"
+mkdir -p "\${STUDIO_ROOT}/logs" "\${STUDIO_ROOT}/configuration/gui-profile" "\${WORKSPACES_ROOT}"
 if [ ! -f "\${TOKEN_FILE}" ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > "\${TOKEN_FILE}"; chmod 600 "\${TOKEN_FILE}"; fi
 if [ ! -f "\${PID_FILE}" ] || ! kill -0 "$(cat "\${PID_FILE}" 2>/dev/null)" 2>/dev/null; then
-  nohup "\${STUDIO_ROOT}/server/current/bin/openvscode-server" --host 127.0.0.1 --port 31337 --connection-token-file "\${TOKEN_FILE}" --extensions-dir "\${STUDIO_ROOT}/extensions" --user-data-dir "\${STUDIO_ROOT}/configuration/user-data" --server-data-dir "\${STUDIO_ROOT}/configuration/server-data" --default-folder "\${WORKSPACES_ROOT}/projects" --disable-telemetry > "\${STUDIO_ROOT}/logs/ide-server.log" 2>&1 &
+  nohup "\${STUDIO_ROOT}/server/current/bin/openvscode-server" --host 127.0.0.1 --port 31337 --connection-token-file "\${TOKEN_FILE}" --extensions-dir "\${STUDIO_ROOT}/extensions" --user-data-dir "\${STUDIO_ROOT}/configuration/user-data" --server-data-dir "\${STUDIO_ROOT}/configuration/server-data" --default-folder "\${WORKSPACES_ROOT}" --disable-telemetry > "\${STUDIO_ROOT}/logs/ide-server.log" 2>&1 &
   echo $! > "\${PID_FILE}"
   sleep 2
 fi
@@ -3289,7 +3289,7 @@ if [ -z "\${DISP}" ]; then [ -S /tmp/.X11-unix/X1 ] && DISP=":1" || DISP=":0"; f
 export DISPLAY="\${DISP}"
 CHROME_BIN="$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)"
 [ -n "\${CHROME_BIN}" ] || { echo "Chromium binary not found" >&2; exit 3; }
-nohup "\${CHROME_BIN}" --app="http://127.0.0.1:31337/?tkn=\${TOKEN}&folder=\${WORKSPACES_ROOT}/projects" --new-window --user-data-dir="\${STUDIO_ROOT}/configuration/gui-profile" --class="cortex-studio" --window-size=1220,760 --no-first-run --no-default-browser-check > "\${STUDIO_ROOT}/logs/ide-gui.log" 2>&1 &
+nohup "\${CHROME_BIN}" --app="http://127.0.0.1:31337/?tkn=\${TOKEN}&folder=\${WORKSPACES_ROOT}" --new-window --user-data-dir="\${STUDIO_ROOT}/configuration/gui-profile" --class="cortex-studio" --window-size=1220,760 --no-first-run --no-default-browser-check > "\${STUDIO_ROOT}/logs/ide-gui.log" 2>&1 &
 EOF
 chmod 755 "\${STUDIO_ROOT}/application/launch-cortex-studio-gui.sh"
 DESKTOP_ENTRY="[Desktop Entry]
@@ -3314,7 +3314,7 @@ done
 PID_FILE="\${RUNTIME_ROOT}/processes/cortex-studio-ide.pid"
 if [ -f "\${PID_FILE}" ] && kill -0 "$(cat "\${PID_FILE}")" 2>/dev/null; then pkill -P "$(cat "\${PID_FILE}")" 2>/dev/null || true; kill "$(cat "\${PID_FILE}")" 2>/dev/null || true; sleep 1; fi
 pkill -f '/data/cortex-studio/server/.*/out/server-main.js' 2>/dev/null || true
-nohup "\${STUDIO_ROOT}/server/current/bin/openvscode-server" --host 127.0.0.1 --port 31337 --connection-token-file "\${TOKEN_FILE}" --extensions-dir "\${STUDIO_ROOT}/extensions" --user-data-dir "\${STUDIO_ROOT}/configuration/user-data" --server-data-dir "\${STUDIO_ROOT}/configuration/server-data" --default-folder "\${WORKSPACES_ROOT}/projects" --disable-telemetry > "\${STUDIO_ROOT}/logs/ide-server.log" 2>&1 &
+nohup "\${STUDIO_ROOT}/server/current/bin/openvscode-server" --host 127.0.0.1 --port 31337 --connection-token-file "\${TOKEN_FILE}" --extensions-dir "\${STUDIO_ROOT}/extensions" --user-data-dir "\${STUDIO_ROOT}/configuration/user-data" --server-data-dir "\${STUDIO_ROOT}/configuration/server-data" --default-folder "\${WORKSPACES_ROOT}" --disable-telemetry > "\${STUDIO_ROOT}/logs/ide-server.log" 2>&1 &
 echo $! > "\${PID_FILE}"
 sleep 2
 if [ -S /tmp/.X11-unix/X1 ] || [ -S /tmp/.X11-unix/X0 ]; then
@@ -3390,7 +3390,7 @@ TOKEN_FILE="/data/cortex-runtime/sessions/ide-connection.token"
 if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
   echo '{"ok":true,"running":true,"alreadyRunning":true}'
 else
-  nohup /data/cortex-studio/server/current/bin/openvscode-server --host 127.0.0.1 --port 31337 --connection-token-file "$TOKEN_FILE" --extensions-dir /data/cortex-studio/extensions --user-data-dir /data/cortex-studio/configuration/user-data --server-data-dir /data/cortex-studio/configuration/server-data --default-folder /data/cortex-workspaces/projects --disable-telemetry > /data/cortex-studio/logs/ide-server.log 2>&1 &
+  nohup /data/cortex-studio/server/current/bin/openvscode-server --host 127.0.0.1 --port 31337 --connection-token-file "$TOKEN_FILE" --extensions-dir /data/cortex-studio/extensions --user-data-dir /data/cortex-studio/configuration/user-data --server-data-dir /data/cortex-studio/configuration/server-data --default-folder /data/cortex-workspaces --disable-telemetry > /data/cortex-studio/logs/ide-server.log 2>&1 &
   echo $! > "$PID_FILE"
   sleep 2
   echo '{"ok":true,"running":true,"port":31337,"host":"127.0.0.1"}'

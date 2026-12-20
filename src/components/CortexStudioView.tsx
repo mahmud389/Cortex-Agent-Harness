@@ -160,6 +160,18 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
+function getFileIcon(name: string) {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return <Globe size={13} className="shrink-0 text-amber-500" />;
+  if (lower.endsWith('.css') || lower.endsWith('.scss')) return <FileCode2 size={13} className="shrink-0 text-blue-500" />;
+  if (lower.endsWith('.js') || lower.endsWith('.jsx')) return <FileCode2 size={13} className="shrink-0 text-yellow-500" />;
+  if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return <FileCode2 size={13} className="shrink-0 text-cyan-500" />;
+  if (lower.endsWith('.py')) return <FileCode2 size={13} className="shrink-0 text-emerald-500" />;
+  if (lower.endsWith('.json')) return <FileCode2 size={13} className="shrink-0 text-purple-500" />;
+  if (lower.endsWith('.md')) return <FileCode2 size={13} className="shrink-0 text-teal-500" />;
+  return <FileCode2 size={13} className="shrink-0 text-neutral-500" />;
+}
+
 export function CortexStudioView({
   getFreshIdToken,
   onNavigate,
@@ -1363,9 +1375,9 @@ export function CortexStudioView({
                             {entry.type === 'directory' ? (
                               <FolderOpen size={13} className="shrink-0 text-neutral-500" />
                             ) : (
-                              <FileCode2 size={13} className="shrink-0 text-neutral-500" />
+                              getFileIcon(entry.name || entry.path)
                             )}
-                            <span className="truncate font-mono text-[11.5px]">{entry.name}</span>
+                            <span className="truncate font-mono text-[11.5px]">{entry.name && entry.name.trim() ? entry.name : entry.path.split('/').pop() || entry.path}</span>
                           </div>
                         )}
                         <div className="hidden group-hover:flex items-center gap-1 shrink-0">

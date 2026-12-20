@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import RFB from '@novnc/novnc';
 import { ExternalLink, Maximize2, Minimize2, MousePointer2, RefreshCw, Terminal } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
@@ -40,13 +40,142 @@ export function VmLiveStreamCanvas({
   const [attempt, setAttempt] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showTrackpad, setShowTrackpad] = useState(false);
-  const [vmCursor, setVmCursor] = useState<{ xPct: number; yPct: number; active: boolean }>({
-    xPct: 50,
-    yPct: 50,
+  const [vmCursor, setVmCursor] = useState<{
+    fbX: number;
+    fbY: number;
+    screenX: number;
+    screenY: number;
+    active: boolean;
+  }>({
+    fbX: 640,
+    fbY: 400,
+    screenX: 0,
+    screenY: 0,
     active: false,
   });
-  const LOGICAL_W = 1280;
-  const LOGICAL_H = 800;
+  const [fbSize, setFbSize] = useState<{ w: number; h: number }>({ w: 1280, h: 800 });
+  const vmCursorRef = useRef(vmCursor);
+  vmCursorRef.current = vmCursor;
+
+  type RfbInternal = {
+    _rfbConnectionState?: string;
+    _canvas?: HTMLCanvasElement;
+    _display?: {
+      _fbWidth?: number;
+      _fbHeight?: number;
+      _scale?: number;
+      _viewportLoc?: { x: number; y: number; w: number; h: number };
+    };
+    _sock?: {
+      sQpush8?: (val: number) => void;
+      sQpush16?: (val: number) => void;
+      flush?: () => void;
+    };
+    _sendMouse?: (x: number, y: number, mask: number) => void;
+    sendKey?: (keysym: number, code: string, down?: boolean) => void;
+  };
+
+  const getRfbWire = useCallback(
+    () => rfbRef.current as unknown as RfbInternal | null,
+    [],
+  );
+
+  const getCanvas = useCallback((): HTMLCanvasElement | null => {
+    const rfb = getRfbWire();
+    if (rfb?._canvas) return rfb._canvas;
+    return containerRef.current?.querySelector('canvas') ?? null;
+  }, [getRfbWire]);
+
+  const getViewportMetrics = useCallback(() => {
+    const rfb = getRfbWire();
+    const canvas = getCanvas();
+    const stage = stageRef.current;
+    if (!canvas || !stage) return null;
+
+    const canvasRect = canvas.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    if (canvasRect.width <= 0 || canvasRect.height <= 0) return null;
+
+    const display = rfb?._display;
+    const fbW = display?._fbWidth || canvas.width || 1280;
+    const fbH = display?._fbHeight || canvas.height || 800;
+    const vpX = display?._viewportLoc?.x ?? 0;
+    const vpY = display?._viewportLoc?.y ?? 0;
+    const vpW = display?._viewportLoc?.w || fbW;
+    const vpH = display?._viewportLoc?.h || fbH;
+    const scale = display?._scale || canvasRect.width / vpW;
+
+    return { canvasRect, stageRect, fbW, fbH, vpX, vpY, vpW, vpH, scale };
+  }, [getCanvas, getRfbWire]);
+
+  const fbToScreen = useCallback(
+    (fbX: number, fbY: number) => {
+      const m = getViewportMetrics();
+      if (!m) return null;
+      const clampedX = Math.max(0, Math.min(m.fbW - 1, Math.round(fbX)));
+      const clampedY = Math.max(0, Math.min(m.fbH - 1, Math.round(fbY)));
+      const relCanvasX = ((clampedX - m.vpX) / m.vpW) * m.canvasRect.width;
+      const relCanvasY = ((clampedY - m.vpY) / m.vpH) * m.canvasRect.height;
+      const screenX = m.canvasRect.left - m.stageRect.left + relCanvasX;
+      const screenY = m.canvasRect.top - m.stageRect.top + relCanvasY;
+      return {
+        fbX: clampedX,
+        fbY: clampedY,
+        screenX,
+        screenY,
+        fbW: m.fbW,
+        fbH: m.fbH,
+      };
+    },
+    [getViewportMetrics],
+  );
+
+  const syncCursorOverlay = useCallback(
+    (fbX: number, fbY: number, active = true) => {
+      const mapped = fbToScreen(fbX, fbY);
+      if (!mapped) return;
+      setFbSize((prev) =>
+        prev.w === mapped.fbW && prev.h === mapped.fbH ? prev : { w: mapped.fbW, h: mapped.fbH },
+      );
+      setVmCursor({
+        fbX: mapped.fbX,
+        fbY: mapped.fbY,
+        screenX: mapped.screenX,
+        screenY: mapped.screenY,
+        active,
+      });
+    },
+    [fbToScreen],
+  );
+
+  // Re-project white cursor whenever stage/canvas resizes, fullscreen toggles, or trackpad opens/closes
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const refresh = () => {
+      const cur = vmCursorRef.current;
+      const m = getViewportMetrics();
+      if (!m) return;
+      setFbSize((prev) =>
+        prev.w === m.fbW && prev.h === m.fbH ? prev : { w: m.fbW, h: m.fbH },
+      );
+      const clampedX = Math.max(0, Math.min(m.fbW - 1, cur.fbX));
+      const clampedY = Math.max(0, Math.min(m.fbH - 1, cur.fbY));
+      const screenX =
+        m.canvasRect.left - m.stageRect.left + ((clampedX - m.vpX) / m.vpW) * m.canvasRect.width;
+      const screenY =
+        m.canvasRect.top - m.stageRect.top + ((clampedY - m.vpY) / m.vpH) * m.canvasRect.height;
+      setVmCursor((prev) => ({ ...prev, fbX: clampedX, fbY: clampedY, screenX, screenY }));
+    };
+
+    const ro = new ResizeObserver(refresh);
+    ro.observe(stage);
+    window.addEventListener('resize', refresh);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', refresh);
+    };
+  }, [getViewportMetrics, isFullscreen, showTrackpad, status]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -129,6 +258,15 @@ export function VmLiveStreamCanvas({
         if (cancelled) return;
         setStatus('connected');
         setErrorDetail(null);
+        // Seed framebuffer size and center cursor on the actual rendered canvas
+        window.requestAnimationFrame(() => {
+          if (cancelled) return;
+          const m = getViewportMetrics();
+          if (m) {
+            setFbSize({ w: m.fbW, h: m.fbH });
+            syncCursorOverlay(Math.round(m.fbW / 2), Math.round(m.fbH / 2), false);
+          }
+        });
       };
 
       const onDisconnect = (ev: Event) => {
@@ -190,58 +328,88 @@ export function VmLiveStreamCanvas({
     }
   };
 
-  const getRfbWire = () =>
-    rfbRef.current as unknown as {
-      _rfbConnectionState?: string;
-      _sock?: { send?: (data: number[]) => void };
-      _sendMouse?: (x: number, y: number, mask: number) => void;
-      sendKey?: (keysym: number, code: string, down?: boolean) => void;
-    } | null;
+  const sendFbPointer = useCallback(
+    (fbX: number, fbY: number, mask: number) => {
+      const rfb = getRfbWire();
+      if (!rfb || rfb._rfbConnectionState !== 'connected' || viewOnly) return;
+      const m = getViewportMetrics();
+      const maxW = m ? m.fbW : fbSize.w;
+      const maxH = m ? m.fbH : fbSize.h;
+      const clampedX = Math.max(0, Math.min(maxW - 1, Math.round(fbX)));
+      const clampedY = Math.max(0, Math.min(maxH - 1, Math.round(fbY)));
 
-  const updateCursorFromClient = (clientX: number, clientY: number) => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const rect = stage.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const xPct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
-    const yPct = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
-    setVmCursor({ xPct, yPct, active: true });
-  };
+      // Send exact RFB PointerEvent (msg type 5) in raw framebuffer pixels so
+      // zero scale/letterbox/rounding error can ever occur.
+      const sock = rfb._sock;
+      if (
+        sock &&
+        typeof sock.sQpush8 === 'function' &&
+        typeof sock.sQpush16 === 'function' &&
+        typeof sock.flush === 'function'
+      ) {
+        sock.sQpush8(5);
+        sock.sQpush8(mask & 0x7f);
+        sock.sQpush16(clampedX);
+        sock.sQpush16(clampedY);
+        sock.flush();
+        return;
+      }
 
-  const updateCursorFromLogical = (x: number, y: number) => {
-    const xPct = Math.max(0, Math.min(100, (x / LOGICAL_W) * 100));
-    const yPct = Math.max(0, Math.min(100, (y / LOGICAL_H) * 100));
-    setVmCursor({ xPct, yPct, active: true });
-  };
+      // Fallback: invert noVNC's display.absX(cssX) = cssX / scale + vpX
+      if (m) {
+        const cssX = (clampedX - m.vpX) * m.scale;
+        const cssY = (clampedY - m.vpY) * m.scale;
+        rfb._sendMouse?.(cssX, cssY, mask);
+      } else {
+        rfb._sendMouse?.(clampedX, clampedY, mask);
+      }
+    },
+    [fbSize.h, fbSize.w, getRfbWire, getViewportMetrics, viewOnly],
+  );
+
+  const updateCursorFromClient = useCallback(
+    (clientX: number, clientY: number) => {
+      const m = getViewportMetrics();
+      if (!m) return;
+      // Map pointer strictly against the REAL rendered <canvas> rect (excluding letterbox bars)
+      const relX = clientX - m.canvasRect.left;
+      const relY = clientY - m.canvasRect.top;
+      const fbX = Math.max(
+        0,
+        Math.min(m.fbW - 1, Math.round(m.vpX + (relX / m.canvasRect.width) * m.vpW)),
+      );
+      const fbY = Math.max(
+        0,
+        Math.min(m.fbH - 1, Math.round(m.vpY + (relY / m.canvasRect.height) * m.vpH)),
+      );
+      syncCursorOverlay(fbX, fbY, true);
+    },
+    [getViewportMetrics, syncCursorOverlay],
+  );
 
   const handlePadMove = (x: number, y: number) => {
-    updateCursorFromLogical(x, y);
-    const rfb = getRfbWire();
-    rfb?._sendMouse?.(x, y, 0);
+    syncCursorOverlay(x, y, true);
+    sendFbPointer(x, y, 0);
   };
 
   const handlePadClick = (x: number, y: number, button: 1 | 2 | 4, doubleClick = false) => {
-    updateCursorFromLogical(x, y);
-    const rfb = getRfbWire();
-    if (!rfb?._sendMouse) return;
-    rfb._sendMouse(x, y, button);
-    window.setTimeout(() => rfb._sendMouse?.(x, y, 0), 40);
+    syncCursorOverlay(x, y, true);
+    sendFbPointer(x, y, button);
+    window.setTimeout(() => sendFbPointer(x, y, 0), 40);
     if (doubleClick) {
       window.setTimeout(() => {
-        rfb._sendMouse?.(x, y, button);
-        window.setTimeout(() => rfb._sendMouse?.(x, y, 0), 40);
+        sendFbPointer(x, y, button);
+        window.setTimeout(() => sendFbPointer(x, y, 0), 40);
       }, 110);
     }
   };
 
   const handlePadScroll = (x: number, y: number, deltaY: number) => {
-    updateCursorFromLogical(x, y);
-    const rfb = getRfbWire();
-    if (!rfb?._sendMouse) return;
+    syncCursorOverlay(x, y, true);
     // RFB button mask: 8 = wheel up, 16 = wheel down
     const mask = deltaY < 0 ? 8 : 16;
-    rfb._sendMouse(x, y, mask);
-    window.setTimeout(() => rfb._sendMouse?.(x, y, 0), 30);
+    sendFbPointer(x, y, mask);
+    window.setTimeout(() => sendFbPointer(x, y, 0), 30);
   };
 
   const handlePadKey = (
@@ -399,30 +567,33 @@ export function VmLiveStreamCanvas({
       >
         <div ref={containerRef} className="w-full h-full" />
 
-        {/* Strictly clamped pure-white VM pointer (never leaves the VM canvas bounds) */}
+        {/* Strictly clamped pure-white VM pointer with tip anchored at exact (0,0) framebuffer pixel */}
         {status === 'connected' && (vmCursor.active || showTrackpad) && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute z-20 will-change-transform"
             style={{
-              left: `${vmCursor.xPct}%`,
-              top: `${vmCursor.yPct}%`,
-              transform: 'translate(-2px, -2px)',
+              left: `${vmCursor.screenX}px`,
+              top: `${vmCursor.screenY}px`,
             }}
           >
             <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              viewBox="0 0 18 18"
               fill="none"
               xmlns="http://www.w3.org/2000/svg"
-              style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.85))' }}
+              style={{
+                display: 'block',
+                overflow: 'visible',
+                filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.9))',
+              }}
             >
               <path
-                d="M4 3L19.5 11.2L12.1 13.1L9.2 20L4 3Z"
+                d="M0 0L14.5 7.6L7.6 9.3L5.1 16L0 0Z"
                 fill="#FFFFFF"
                 stroke="#0A0A0A"
-                strokeWidth="1.5"
+                strokeWidth="1.3"
                 strokeLinejoin="round"
               />
             </svg>
@@ -453,6 +624,9 @@ export function VmLiveStreamCanvas({
       <VirtualTrackpadOverlay
         visible={showTrackpad}
         onClose={() => setShowTrackpad(false)}
+        width={fbSize.w}
+        height={fbSize.h}
+        cursor={{ x: vmCursor.fbX, y: vmCursor.fbY }}
         onMove={handlePadMove}
         onClick={handlePadClick}
         onScroll={handlePadScroll}

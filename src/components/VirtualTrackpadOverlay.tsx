@@ -14,9 +14,11 @@ import { useI18n } from '../lib/i18n';
 export interface VirtualTrackpadOverlayProps {
   visible: boolean;
   onClose: () => void;
-  /** Target desktop logical dimensions (default 1280x800). */
+  /** Target desktop logical framebuffer dimensions (read live from noVNC). */
   width?: number;
   height?: number;
+  /** Authoritative framebuffer cursor synced from the VM canvas. */
+  cursor?: { x: number; y: number };
   onMove: (x: number, y: number) => void;
   onClick: (x: number, y: number, button: 1 | 2 | 4, doubleClick?: boolean) => void;
   onScroll: (x: number, y: number, deltaY: number) => void;
@@ -39,13 +41,21 @@ export function VirtualTrackpadOverlay({
   onClose,
   width = 1280,
   height = 800,
+  cursor: controlledCursor,
   onMove,
   onClick,
   onScroll,
   onKey,
 }: VirtualTrackpadOverlayProps) {
   const { t } = useI18n();
-  const [cursor, setCursor] = useState({ x: Math.round(width / 2), y: Math.round(height / 2) });
+  const [internalCursor, setInternalCursor] = useState({
+    x: Math.round(width / 2),
+    y: Math.round(height / 2),
+  });
+  const cursor = controlledCursor ?? internalCursor;
+  const cursorRef = useRef(cursor);
+  cursorRef.current = cursor;
+  const floatPosRef = useRef<{ x: number; y: number }>({ x: cursor.x, y: cursor.y });
   const [ctrlOn, setCtrlOn] = useState(false);
   const [altOn, setAltOn] = useState(false);
   const [shiftOn, setShiftOn] = useState(false);
@@ -54,6 +64,7 @@ export function VirtualTrackpadOverlay({
 
   const lastTouchRef = useRef<{ x: number; y: number; time: number; moved: boolean } | null>(null);
   const lastTapTimeRef = useRef<number>(0);
+  const suppressClickUntilRef = useRef<number>(0);
   const scrollTouchYRef = useRef<number | null>(null);
   const twoFingerYRef = useRef<number | null>(null);
 
@@ -72,6 +83,7 @@ export function VirtualTrackpadOverlay({
     }
     if (e.touches.length === 1) {
       const touch = e.touches[0];
+      floatPosRef.current = { x: cursorRef.current.x, y: cursorRef.current.y };
       lastTouchRef.current = {
         x: touch.clientX,
         y: touch.clientY,
@@ -88,7 +100,7 @@ export function VirtualTrackpadOverlay({
       if (twoFingerYRef.current !== null) {
         const dy = twoFingerYRef.current - avgY;
         if (Math.abs(dy) > 6) {
-          onScroll(cursor.x, cursor.y, dy > 0 ? 1 : -1);
+          onScroll(cursorRef.current.x, cursorRef.current.y, dy > 0 ? 1 : -1);
           twoFingerYRef.current = avgY;
         }
       }
@@ -103,11 +115,14 @@ export function VirtualTrackpadOverlay({
       }
       lastTouchRef.current.x = touch.clientX;
       lastTouchRef.current.y = touch.clientY;
-      setCursor((prev) => {
-        const next = clampCursor(prev.x + dx, prev.y + dy);
-        onMove(next.x, next.y);
-        return next;
-      });
+      // Accumulate sub-pixel precision in floatPosRef so slow precision drags never lose fractions
+      const rawX = Math.max(0, Math.min(width - 1, floatPosRef.current.x + dx));
+      const rawY = Math.max(0, Math.min(height - 1, floatPosRef.current.y + dy));
+      floatPosRef.current = { x: rawX, y: rawY };
+      const next = clampCursor(rawX, rawY);
+      cursorRef.current = next;
+      if (!controlledCursor) setInternalCursor(next);
+      onMove(next.x, next.y);
     }
   };
 
@@ -115,11 +130,12 @@ export function VirtualTrackpadOverlay({
     twoFingerYRef.current = null;
     const start = lastTouchRef.current;
     lastTouchRef.current = null;
+    suppressClickUntilRef.current = Date.now() + 450;
     if (start && !start.moved && Date.now() - start.time < 260) {
       const now = Date.now();
       const isDouble = now - lastTapTimeRef.current < 320;
       lastTapTimeRef.current = now;
-      onClick(cursor.x, cursor.y, 1, isDouble);
+      onClick(cursorRef.current.x, cursorRef.current.y, 1, isDouble);
     }
   };
 
@@ -130,7 +146,7 @@ export function VirtualTrackpadOverlay({
     if (scrollTouchYRef.current !== null) {
       const dy = scrollTouchYRef.current - y;
       if (Math.abs(dy) > 8) {
-        onScroll(cursor.x, cursor.y, dy > 0 ? 1 : -1);
+        onScroll(cursorRef.current.x, cursorRef.current.y, dy > 0 ? 1 : -1);
         scrollTouchYRef.current = y;
       }
     } else {
@@ -290,7 +306,10 @@ export function VirtualTrackpadOverlay({
               onTouchStart={handlePadTouchStart}
               onTouchMove={handlePadTouchMove}
               onTouchEnd={handlePadTouchEnd}
-              onClick={() => onClick(cursor.x, cursor.y, 1, false)}
+              onClick={() => {
+                if (Date.now() < suppressClickUntilRef.current) return;
+                onClick(cursorRef.current.x, cursorRef.current.y, 1, false);
+              }}
             >
               {/* Subtle precision crosshair */}
               <div

@@ -71,7 +71,10 @@ export interface GithubConnectionStatus {
   connected: boolean;
   verified: boolean;
   auth_method: string | null;
+  auth_mode?: 'pat' | 'token' | 'pkce' | 'env' | 'none';
   pkce_verified: boolean;
+  lifetime?: boolean;
+  masked_token?: string | null;
   scopes: string[];
   client_id_configured: boolean;
   redirect_uri: string;

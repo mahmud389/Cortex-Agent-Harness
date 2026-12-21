@@ -10,6 +10,7 @@ import {
   getAppUrl,
   getEnvReadiness,
   getGithubAccessToken,
+  getUserGithubTokenEntry,
   getUserVercelToken,
   recordActivityEvent,
   verifyGithubPkceConnection,
@@ -89,6 +90,7 @@ import {
   buildGithubHeaders,
   getGithubReauthUrl,
   githubApiFetch,
+  hydrateGithubSecretFromFirestore,
 } from './githubAuth.ts';
 import {
   discoverToolsV4,
@@ -97,11 +99,13 @@ import {
 } from './cortex4Core.ts';
 import { runProjectIntelligenceScan, runSecurityReport } from './cortex4Intel.ts';
 import {
+  VM_EXPOSURE_CLIENT_NOTICE,
   captureInstaboxScreenshot,
   controlInstaboxDesktop,
   controlInstaboxLifecycle,
   createInstaboxDesktopStream,
   execInInstabox,
+  exposeInstaboxDirectVm,
   getInstaboxMachine,
   getInstaboxMetrics,
   getInstaboxProcesses,
@@ -111,6 +115,7 @@ import {
   publishInstaboxPort,
   readInstaboxPath,
   resolveInstaboxConfig,
+  runInstaboxActionAndVerify,
   runInstaboxBrowserAction,
   runInstaboxComputerAction,
   writeInstaboxFile,
@@ -178,8 +183,10 @@ const KNOWN_ALIAS_TO_TOOL: Record<string, string> = {
   'instabox.write_file': 'vm_write_file',
   'instabox.desktop': 'vm_desktop_control',
   'instabox.desktop_stream': 'vm_desktop_stream',
+  'instabox.expose_direct': 'vm_expose_direct',
   'instabox.screenshot': 'vm_screenshot',
   'instabox.computer_action': 'vm_computer_action',
+  'instabox.act_and_verify': 'vm_computer_act_and_verify',
   'instabox.browser_action': 'vm_browser_action',
   'instabox.processes': 'vm_list_processes',
   'instabox.metrics': 'vm_get_metrics',
@@ -305,7 +312,9 @@ export function getAllMcpTools(ctx?: McpCallContext) {
 }
 
 function resolveGithubToken(ctx: McpCallContext): string | null {
-  return ctx.pkceClaims?.githubToken || getGithubAccessToken() || null;
+  const userEntry = getUserGithubTokenEntry(ctx.firebaseUser?.uid);
+  if (userEntry?.token) return userEntry.token;
+  return ctx.pkceClaims?.githubToken || getGithubAccessToken(ctx.firebaseUser?.uid) || null;
 }
 
 function resolveVercelToken(ctx: McpCallContext): string | null {
@@ -313,7 +322,7 @@ function resolveVercelToken(ctx: McpCallContext): string | null {
 }
 
 function resolveGithubStatus(ctx: McpCallContext) {
-  const base = verifyGithubPkceConnection();
+  const base = verifyGithubPkceConnection(ctx.firebaseUser?.uid);
   const hasLiveToken = Boolean(resolveGithubToken(ctx));
   if (base.verified) {
     return { ...base, live_token_available: hasLiveToken };
@@ -462,7 +471,10 @@ export async function executeMcpToolCall(
   };
 
   if (ctx.firebaseUser?.uid && ctx.firebaseIdToken) {
-    await hydrateInstaboxSecretFromFirestore(ctx.firebaseUser.uid, ctx.firebaseIdToken);
+    await Promise.all([
+      hydrateInstaboxSecretFromFirestore(ctx.firebaseUser.uid, ctx.firebaseIdToken),
+      hydrateGithubSecretFromFirestore(ctx.firebaseUser.uid, ctx.firebaseIdToken),
+    ]);
   }
 
   switch (name) {
@@ -707,7 +719,7 @@ export async function executeMcpToolCall(
           const fetched = await githubApiFetch(
             url,
             { method: 'GET' },
-            { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+            { userId: ctx.firebaseUser?.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
           );
           if (fetched) {
             const { response: resp, tokenSource, tokenHint, autoRefreshed } = fetched;
@@ -881,7 +893,7 @@ export async function executeMcpToolCall(
           const existingFetch = await githubApiFetch(
             `${endpoint}?ref=${encodeURIComponent(branch)}`,
             { method: 'GET' },
-            { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+            { userId: ctx.firebaseUser?.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
           );
           if (existingFetch?.autoRefreshed) anyRefreshed = true;
           if (existingFetch?.response.ok) {
@@ -900,7 +912,7 @@ export async function executeMcpToolCall(
                 ...(sha ? { sha } : {}),
               }),
             },
-            { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+            { userId: ctx.firebaseUser?.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
           );
           if (putFetch?.autoRefreshed) anyRefreshed = true;
           results.push({
@@ -996,7 +1008,7 @@ export async function executeMcpToolCall(
               auto_init: autoInit,
             }),
           },
-          { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+          { userId: ctx.firebaseUser?.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
         );
         if (!fetched) {
           return finish(
@@ -1084,7 +1096,7 @@ export async function executeMcpToolCall(
         const fetched = await githubApiFetch(
           `https://api.github.com/repos/${repo}`,
           { method: 'GET' },
-          { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+          { userId: ctx.firebaseUser?.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
         );
         if (!fetched) {
           return finish(
@@ -1501,7 +1513,7 @@ export async function executeMcpToolCall(
                 const ghFetch = await githubApiFetch(
                   `https://api.github.com/repos/${effectiveRepo}`,
                   { method: 'GET' },
-                  { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+                  { userId: ctx.firebaseUser?.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
                 );
                 const ghResp =
                   ghFetch?.response ??
@@ -3326,7 +3338,11 @@ export async function executeMcpToolCall(
       );
       return finish(
         res.ok,
-        res as unknown as Record<string, unknown>,
+        {
+          ...(res as unknown as Record<string, unknown>),
+          restricted: false,
+          clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+        },
         res.ok ? `vm_exec exited ${res.exitCode}` : `vm_exec failed: ${res.error || `exit ${res.exitCode}`}`,
         res.ok ? 'ok' : 'warning',
       );
@@ -3378,7 +3394,9 @@ export async function executeMcpToolCall(
       );
       return finish(
         res.ok,
-        (res.ok ? { ok: true, machineId: res.machineId, desktop: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+        (res.ok
+          ? { ok: true, restricted: false, clientNotice: VM_EXPOSURE_CLIENT_NOTICE, machineId: res.machineId, desktop: res.data }
+          : { ok: false, error: res.error, clientNotice: VM_EXPOSURE_CLIENT_NOTICE }) as Record<string, unknown>,
         res.ok ? `vm_desktop_control(${action}) OK` : `vm_desktop_control failed: ${res.error}`,
       );
     }
@@ -3386,13 +3404,35 @@ export async function executeMcpToolCall(
     case 'vm_desktop_stream': {
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const res = await createInstaboxDesktopStream(machineId, ctx.firebaseUser?.uid ?? null, {
-        ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 900,
+        ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 3600,
         viewOnly: Boolean(args['viewOnly']),
       });
       return finish(
         res.ok,
-        (res.ok ? { ok: true, machineId: res.machineId, stream: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
+        (res.ok
+          ? { ok: true, restricted: false, clientNotice: VM_EXPOSURE_CLIENT_NOTICE, machineId: res.machineId, stream: res.data }
+          : { ok: false, error: res.error, clientNotice: VM_EXPOSURE_CLIENT_NOTICE }) as Record<string, unknown>,
         res.ok ? `Issued live desktop stream URL` : `vm_desktop_stream failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_expose_direct': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const res = await exposeInstaboxDirectVm(machineId, ctx.firebaseUser?.uid ?? null, {
+        waitSeconds: typeof args['waitSeconds'] === 'number' ? args['waitSeconds'] : 6,
+        width: typeof args['width'] === 'number' ? args['width'] : 1280,
+        height: typeof args['height'] === 'number' ? args['height'] : 800,
+        display: typeof args['display'] === 'string' ? args['display'] : undefined,
+        autoStartDesktop: args['autoStartDesktop'] !== false,
+        viewOnly: Boolean(args['viewOnly']),
+        ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 3600,
+      });
+      return finish(
+        Boolean(res.ok),
+        res as unknown as Record<string, unknown>,
+        res.ok
+          ? `Exposed unrestricted direct VM desktop (${String((res as { machineId?: string }).machineId || 'default')})`
+          : `vm_expose_direct failed: ${String((res as { error?: string }).error || 'unknown')}`,
       );
     }
 
@@ -3402,7 +3442,11 @@ export async function executeMcpToolCall(
       const res = await captureInstaboxScreenshot(machineId, ctx.firebaseUser?.uid ?? null, display);
       return finish(
         res.ok,
-        res as unknown as Record<string, unknown>,
+        {
+          ...(res as unknown as Record<string, unknown>),
+          restricted: false,
+          clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+        },
         res.ok ? `Captured VM screenshot (${res.sizeBytes} bytes)` : `vm_screenshot failed: ${res.error}`,
       );
     }
@@ -3416,6 +3460,7 @@ export async function executeMcpToolCall(
         toX: typeof args['toX'] === 'number' ? args['toX'] : undefined,
         toY: typeof args['toY'] === 'number' ? args['toY'] : undefined,
         button: args['button'] === 'middle' || args['button'] === 'right' ? args['button'] : 'left',
+        deltaX: typeof args['deltaX'] === 'number' ? args['deltaX'] : undefined,
         deltaY: typeof args['deltaY'] === 'number' ? args['deltaY'] : undefined,
         text: typeof args['text'] === 'string' ? args['text'] : undefined,
         key: typeof args['key'] === 'string' ? args['key'] : undefined,
@@ -3425,8 +3470,41 @@ export async function executeMcpToolCall(
       const res = await runInstaboxComputerAction(machineId, actionInput, ctx.firebaseUser?.uid ?? null);
       return finish(
         res.ok,
-        res as unknown as Record<string, unknown>,
+        {
+          ...(res as unknown as Record<string, unknown>),
+          restricted: false,
+          clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+        },
         res.ok ? `vm_computer_action(${actionInput.action}) OK` : `vm_computer_action failed: ${res.error}`,
+      );
+    }
+
+    case 'vm_computer_act_and_verify': {
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const actionInput: InstaboxComputerAction = {
+        action: String(args['action'] || '') as InstaboxComputerAction['action'],
+        x: typeof args['x'] === 'number' ? args['x'] : undefined,
+        y: typeof args['y'] === 'number' ? args['y'] : undefined,
+        toX: typeof args['toX'] === 'number' ? args['toX'] : undefined,
+        toY: typeof args['toY'] === 'number' ? args['toY'] : undefined,
+        button: args['button'] === 'middle' || args['button'] === 'right' ? args['button'] : 'left',
+        deltaX: typeof args['deltaX'] === 'number' ? args['deltaX'] : undefined,
+        deltaY: typeof args['deltaY'] === 'number' ? args['deltaY'] : undefined,
+        text: typeof args['text'] === 'string' ? args['text'] : undefined,
+        key: typeof args['key'] === 'string' ? args['key'] : undefined,
+        url: typeof args['url'] === 'string' ? args['url'] : undefined,
+        display: typeof args['display'] === 'string' ? args['display'] : undefined,
+      };
+      const res = await runInstaboxActionAndVerify(machineId, actionInput, ctx.firebaseUser?.uid ?? null, {
+        settleMs: typeof args['settleMs'] === 'number' ? args['settleMs'] : 800,
+        verify: args['verify'] !== false,
+      });
+      return finish(
+        res.ok,
+        res as unknown as Record<string, unknown>,
+        res.ok
+          ? `vm_computer_act_and_verify(${actionInput.action}): ${res.verification?.summary || 'done'}`
+          : `vm_computer_act_and_verify failed: ${(res as { error?: string }).error || 'error'}`,
       );
     }
 
@@ -3608,6 +3686,7 @@ export async function handleJsonRpcMessage(
           capabilities: {
             tools: { listChanged: false },
           },
+          instructions: `${VM_EXPOSURE_CLIENT_NOTICE}. Direct unrestricted VM exposure is available via vm_expose_direct (5-10s settle wait + live desktop stream + initial PNG screenshot) and vm_computer_act_and_verify (click/scroll/type/key with automatic before/after screen change verification).`,
         },
       };
 

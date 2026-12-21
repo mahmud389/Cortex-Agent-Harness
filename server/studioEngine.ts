@@ -2307,7 +2307,7 @@ export async function studioGithubPull(
   const ghRepo = await githubApiFetch(
     `https://api.github.com/repos/${repo}`,
     { method: 'GET' },
-    { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+    { userId: ctx.identity.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
   );
   if (!ghRepo || !ghRepo.response.ok) {
     return failResult(
@@ -2326,7 +2326,7 @@ export async function studioGithubPull(
   const treeFetch = await githubApiFetch(
     `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
     { method: 'GET' },
-    { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+    { userId: ctx.identity.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
   );
   if (!treeFetch || !treeFetch.response.ok) {
     return failResult(ctx.identity, 'studio_git_pull', 'Failed to read repo tree', 'Could not fetch GitHub repository tree.', 'GITHUB_TREE_FAILED', 400, input.workspaceId);
@@ -2344,7 +2344,7 @@ export async function studioGithubPull(
     const blobFetch = await githubApiFetch(
       `https://api.github.com/repos/${repo}/git/blobs/${b.sha}`,
       { method: 'GET' },
-      { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+      { userId: ctx.identity.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
     );
     if (!blobFetch?.response.ok) continue;
     const blobJson = (await blobFetch.response.json()) as { content?: string; encoding?: string };
@@ -2450,7 +2450,7 @@ return { ok: true, files };
     const existingFetch = await githubApiFetch(
       `${endpoint}?ref=${encodeURIComponent(branch)}`,
       { method: 'GET' },
-      { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+      { userId: ctx.identity.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
     );
     if (!existingFetch) {
       return failResult(ctx.identity, 'studio_git_push', 'GitHub token required', 'Connect GitHub via PKCE OAuth before pushing.', 'GITHUB_AUTH_REQUIRED', 401, input.workspaceId);
@@ -2472,7 +2472,7 @@ return { ok: true, files };
           ...(sha ? { sha } : {}),
         }),
       },
-      { pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
+      { userId: ctx.identity.uid, pkceClaims: ctx.pkceClaims, cookieSessionId: ctx.cookieSessionId },
     );
     results.push({
       path: f.path,

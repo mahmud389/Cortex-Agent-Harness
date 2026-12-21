@@ -2,9 +2,12 @@ import {
   getAppUrl,
   getGithubAccessToken,
   getOAuthSession,
+  getUserGithubTokenEntry,
   saveOAuthSession,
+  saveUserGithubToken,
   type PkceAccessTokenClaims,
 } from './oauthHelpers.ts';
+import { firestoreGetUserSecret } from './firestoreRest.ts';
 
 export const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 export const GITHUB_API_VERSION = '2022-11-28';
@@ -200,6 +203,7 @@ export function invalidateGithubValidationCache(accessToken?: string | null): vo
 }
 
 export interface GithubFetchContext {
+  userId?: string | null;
   pkceClaims?: PkceAccessTokenClaims | null;
   cookieSessionId?: string | null;
 }
@@ -207,7 +211,7 @@ export interface GithubFetchContext {
 export interface GithubFetchResult {
   response: Response;
   accessToken: string;
-  tokenSource: 'pkce_session' | 'cookie_session' | 'server_env' | 'refreshed';
+  tokenSource: 'user_pat' | 'user_oauth' | 'pkce_session' | 'cookie_session' | 'server_env' | 'refreshed';
   tokenHint: string;
   autoRefreshed: boolean;
   refreshedBundle?: {
@@ -220,35 +224,162 @@ export interface GithubFetchResult {
 }
 
 /**
+ * Encodes a GitHub OAuth refresh bundle into a compact string for owner-only Firestore secrets (<=512 chars).
+ * Lifetime PATs (ghp_ / github_pat_) are stored raw so they remain human-manageable and never expire.
+ */
+export function encodeGithubOAuthSecretBundle(bundle: {
+  accessToken: string;
+  refreshToken?: string | null;
+  tokenExpiresAt?: number | null;
+  refreshTokenExpiresAt?: number | null;
+  login?: string | null;
+  scopes?: string[];
+}): string | null {
+  const payload = JSON.stringify({
+    t: bundle.accessToken,
+    rt: bundle.refreshToken ?? undefined,
+    te: bundle.tokenExpiresAt ?? undefined,
+    rte: bundle.refreshTokenExpiresAt ?? undefined,
+    l: bundle.login ?? undefined,
+    s: bundle.scopes?.length ? bundle.scopes : undefined,
+  });
+  const encoded = `gh_oauth:${payload}`;
+  return encoded.length >= 10 && encoded.length <= 512 ? encoded : null;
+}
+
+/**
+ * Hydrates a persisted GitHub credential (lifetime PAT or compact OAuth bundle) from owner-only Firestore
+ * `users/{uid}/secrets/github` into the in-memory per-user store across serverless cold starts.
+ */
+export async function hydrateGithubSecretFromFirestore(
+  ownerUid?: string | null,
+  firebaseIdToken?: string | null,
+): Promise<boolean> {
+  if (!ownerUid || !firebaseIdToken) return false;
+  const existing = getUserGithubTokenEntry(ownerUid);
+  if (existing?.token && existing.source === 'pat') return true;
+  if (existing?.token && existing.source === 'oauth' && existing.refreshToken) return true;
+
+  const fsSecret = await firestoreGetUserSecret(ownerUid, 'github', firebaseIdToken);
+  if (!fsSecret.ok || !fsSecret.value) return false;
+
+  const raw = fsSecret.value.trim();
+  if (raw.startsWith('gh_oauth:')) {
+    try {
+      const parsed = JSON.parse(raw.slice('gh_oauth:'.length)) as {
+        t?: string;
+        rt?: string;
+        te?: number;
+        rte?: number;
+        l?: string;
+        s?: string[];
+      };
+      if (parsed.t && parsed.t.length >= 10) {
+        saveUserGithubToken(ownerUid, {
+          token: parsed.t,
+          refreshToken: parsed.rt ?? null,
+          tokenExpiresAt: typeof parsed.te === 'number' ? parsed.te : null,
+          refreshTokenExpiresAt: typeof parsed.rte === 'number' ? parsed.rte : null,
+          login: parsed.l ?? null,
+          scopes: Array.isArray(parsed.s) ? parsed.s : undefined,
+          source: 'oauth',
+        });
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  const check = await validateGithubTokenLive(raw);
+  if (check.checked && check.expired) {
+    return false;
+  }
+  const isPat = raw.startsWith('ghp_') || raw.startsWith('github_pat_');
+  saveUserGithubToken(ownerUid, {
+    token: raw,
+    login: check.login ?? null,
+    source: isPat ? 'pat' : 'oauth',
+  });
+  return true;
+}
+
+/**
  * Unified GitHub REST API wrapper:
  * - Always attaches required User-Agent, Accept, and X-GitHub-Api-Version headers.
+ * - Prefers live per-user PAT/OAuth entries over stale frozen PKCE token snapshots.
  * - Proactively refreshes tokens within 2 minutes of expiration when refresh_token exists.
- * - Automatically retries once on HTTP 401 after refreshing (or falling back to a live server/env token).
+ * - Persists rotated single-use refresh tokens into both userGithubTokens and oauthSessions.
+ * - Automatically retries once on HTTP 401 after refreshing or falling back to a live server token.
  */
 export async function githubApiFetch(
   url: string,
   init: RequestInit,
   ctx: GithubFetchContext,
 ): Promise<GithubFetchResult | null> {
+  const userEntry = ctx.userId ? getUserGithubTokenEntry(ctx.userId) : null;
   const cookieEntry = ctx.cookieSessionId ? getOAuthSession(ctx.cookieSessionId) : null;
   const serverFallbackToken = getGithubAccessToken();
 
-  let token = ctx.pkceClaims?.githubToken || cookieEntry?.accessToken || serverFallbackToken || null;
-  let tokenSource: GithubFetchResult['tokenSource'] = ctx.pkceClaims?.githubToken
-    ? 'pkce_session'
-    : cookieEntry?.accessToken
-      ? 'cookie_session'
-      : 'server_env';
-  let refreshToken =
-    ctx.pkceClaims?.githubRefreshToken || cookieEntry?.refreshToken || null;
-  let tokenExpiresAt =
-    ctx.pkceClaims?.githubTokenExpiresAt ?? cookieEntry?.tokenExpiresAt ?? null;
+  let token: string | null = null;
+  let tokenSource: GithubFetchResult['tokenSource'] = 'server_env';
+  let refreshToken: string | null = null;
+  let tokenExpiresAt: number | null = null;
+
+  if (userEntry?.token) {
+    token = userEntry.token;
+    tokenSource = userEntry.source === 'pat' ? 'user_pat' : 'user_oauth';
+    refreshToken = userEntry.source === 'pat' ? null : (userEntry.refreshToken ?? ctx.pkceClaims?.githubRefreshToken ?? cookieEntry?.refreshToken ?? null);
+    tokenExpiresAt = userEntry.source === 'pat' ? null : (userEntry.tokenExpiresAt ?? null);
+  } else if (ctx.pkceClaims?.githubToken) {
+    token = ctx.pkceClaims.githubToken;
+    tokenSource = 'pkce_session';
+    refreshToken = ctx.pkceClaims.githubRefreshToken || cookieEntry?.refreshToken || null;
+    tokenExpiresAt = ctx.pkceClaims.githubTokenExpiresAt ?? cookieEntry?.tokenExpiresAt ?? null;
+  } else if (cookieEntry?.accessToken) {
+    token = cookieEntry.accessToken;
+    tokenSource = 'cookie_session';
+    refreshToken = cookieEntry.refreshToken || null;
+    tokenExpiresAt = cookieEntry.tokenExpiresAt ?? null;
+  } else if (serverFallbackToken) {
+    token = serverFallbackToken;
+    tokenSource = 'server_env';
+  } else {
+    refreshToken = ctx.pkceClaims?.githubRefreshToken || cookieEntry?.refreshToken || null;
+  }
+
   let autoRefreshed = false;
   let refreshedBundle: GithubFetchResult['refreshedBundle'];
 
   if (!token && !refreshToken) {
     return null;
   }
+
+  const persistRefreshed = (refreshed: GithubTokenRefreshResult, fallbackRefresh: string) => {
+    if (!refreshed.accessToken) return;
+    if (ctx.userId) {
+      saveUserGithubToken(ctx.userId, {
+        token: refreshed.accessToken,
+        refreshToken: refreshed.refreshToken || fallbackRefresh,
+        tokenExpiresAt: refreshed.expiresAt ?? null,
+        refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? null,
+        login: userEntry?.login ?? ctx.pkceClaims?.githubLogin ?? cookieEntry?.login ?? null,
+        scopes: refreshed.scopes || userEntry?.scopes || cookieEntry?.scopes,
+        source: 'oauth',
+      });
+    }
+    if (ctx.cookieSessionId && cookieEntry) {
+      saveOAuthSession(ctx.cookieSessionId, {
+        ...cookieEntry,
+        accessToken: refreshed.accessToken,
+        refreshToken: refreshed.refreshToken || fallbackRefresh,
+        tokenExpiresAt: refreshed.expiresAt ?? undefined,
+        refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? undefined,
+        scopes: refreshed.scopes || cookieEntry.scopes,
+      });
+    }
+  };
 
   // Proactive refresh when token expires within 2 minutes
   const needsProactiveRefresh =
@@ -258,6 +389,7 @@ export async function githubApiFetch(
   if (needsProactiveRefresh && refreshToken) {
     const refreshed = await refreshGithubAccessToken(refreshToken);
     if (refreshed.ok && refreshed.accessToken) {
+      const usedRefresh = refreshToken;
       token = refreshed.accessToken;
       refreshToken = refreshed.refreshToken || refreshToken;
       tokenSource = 'refreshed';
@@ -269,16 +401,7 @@ export async function githubApiFetch(
         refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt,
         scopes: refreshed.scopes,
       };
-      if (ctx.cookieSessionId && cookieEntry) {
-        saveOAuthSession(ctx.cookieSessionId, {
-          ...cookieEntry,
-          accessToken: refreshed.accessToken,
-          refreshToken: refreshed.refreshToken,
-          tokenExpiresAt: refreshed.expiresAt ?? undefined,
-          refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? undefined,
-          scopes: refreshed.scopes || cookieEntry.scopes,
-        });
-      }
+      persistRefreshed(refreshed, usedRefresh);
     }
   }
 
@@ -304,6 +427,7 @@ export async function githubApiFetch(
     if (refreshToken && !autoRefreshed) {
       const refreshed = await refreshGithubAccessToken(refreshToken);
       if (refreshed.ok && refreshed.accessToken) {
+        const usedRefresh = refreshToken;
         token = refreshed.accessToken;
         tokenSource = 'refreshed';
         autoRefreshed = true;
@@ -314,16 +438,7 @@ export async function githubApiFetch(
           refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt,
           scopes: refreshed.scopes,
         };
-        if (ctx.cookieSessionId && cookieEntry) {
-          saveOAuthSession(ctx.cookieSessionId, {
-            ...cookieEntry,
-            accessToken: refreshed.accessToken,
-            refreshToken: refreshed.refreshToken,
-            tokenExpiresAt: refreshed.expiresAt ?? undefined,
-            refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? undefined,
-            scopes: refreshed.scopes || cookieEntry.scopes,
-          });
-        }
+        persistRefreshed(refreshed, usedRefresh);
         response = await fetch(url, {
           ...init,
           headers: buildGithubHeaders(token, extraHeaders),
@@ -331,11 +446,24 @@ export async function githubApiFetch(
       }
     }
 
-    // If PKCE token was stale because the user reconnected GitHub on the server, retry with fresh server token
+    // If PKCE token was stale because the user reconnected GitHub in the app or on the server, retry with fresh token
+    if (response.status === 401 && userEntry?.token && userEntry.token !== token) {
+      const userRetry = await fetch(url, {
+        ...init,
+        headers: buildGithubHeaders(userEntry.token, extraHeaders),
+      });
+      if (userRetry.ok) {
+        token = userEntry.token;
+        tokenSource = userEntry.source === 'pat' ? 'user_pat' : 'user_oauth';
+        response = userRetry;
+      }
+    }
+
     if (
       response.status === 401 &&
       serverFallbackToken &&
-      serverFallbackToken !== token
+      serverFallbackToken !== token &&
+      serverFallbackToken !== userEntry?.token
     ) {
       const fallbackResp = await fetch(url, {
         ...init,

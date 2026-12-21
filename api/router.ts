@@ -19,6 +19,7 @@ import {
   createPkceAuthCode,
   createPkceRefreshToken,
   deleteOAuthSession,
+  deleteUserGithubToken,
   deleteUserVercelToken,
   disconnectProviderSession,
   getActivityEvents,
@@ -27,6 +28,7 @@ import {
   getGithubAccessToken,
   getOAuthSession,
   getRedirectUri,
+  getUserGithubTokenEntry,
   getUserVercelToken,
   isAllowedRequestOrigin,
   listBearerTokens,
@@ -34,6 +36,7 @@ import {
   renderOAuthCallbackHtml,
   revokeBearerToken,
   saveOAuthSession,
+  saveUserGithubToken,
   saveUserVercelToken,
   sealOAuthSessionCookie,
   verifyGithubPkceConnection,
@@ -44,6 +47,8 @@ import {
 } from '../server/oauthHelpers.ts';
 import {
   buildGithubHeaders,
+  encodeGithubOAuthSecretBundle,
+  hydrateGithubSecretFromFirestore,
   refreshGithubAccessToken,
   validateGithubTokenLive,
 } from '../server/githubAuth.ts';
@@ -66,8 +71,10 @@ import {
 import {
   firestoreCreateUserProject,
   firestoreDeleteUserProject,
+  firestoreDeleteUserSecret,
   firestoreGetDisposableProject,
   firestoreListUserProjects,
+  firestoreSetUserSecret,
 } from '../server/firestoreRest.ts';
 import {
   extractSealedTokenFromUrlOrValue,
@@ -276,29 +283,49 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         return;
       }
       const cookieSession = getOAuthSession(cookies[SESSION_COOKIE_NAME]);
-      const gh = verifyGithubPkceConnection();
+      const rawFbToken = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : null;
+      if (rawFbToken) {
+        await hydrateGithubSecretFromFirestore(firebaseUser.uid, rawFbToken);
+      }
+      const userGh = getUserGithubTokenEntry(firebaseUser.uid);
+      const gh = verifyGithubPkceConnection(firebaseUser.uid);
       const vc = verifyVercelClientIdConnection(undefined, firebaseUser.uid);
       const githubLogin =
         typeof body['github_login'] === 'string' && body['github_login'].trim()
           ? body['github_login'].trim()
-          : cookieSession?.login || gh.account || null;
+          : userGh?.login || cookieSession?.login || gh.account || null;
       const vercelUsername =
         typeof body['vercel_username'] === 'string' && body['vercel_username'].trim()
           ? body['vercel_username'].trim()
           : vc.account?.username || (vc.verified ? 'vercel-connected' : null);
 
       let githubToken =
+        userGh?.token ||
         (cookieSession?.provider === 'github' ? cookieSession.accessToken : null) ||
-        getGithubAccessToken() ||
+        getGithubAccessToken(firebaseUser.uid) ||
         null;
       let githubRefreshToken =
-        (cookieSession?.provider === 'github' ? cookieSession.refreshToken : null) || null;
+        userGh?.source === 'pat'
+          ? null
+          : userGh?.refreshToken ||
+            (cookieSession?.provider === 'github' ? cookieSession.refreshToken : null) ||
+            null;
       let githubTokenExpiresAt =
-        (cookieSession?.provider === 'github' ? cookieSession.tokenExpiresAt : null) ?? null;
+        userGh?.source === 'pat'
+          ? null
+          : (userGh?.tokenExpiresAt ??
+              (cookieSession?.provider === 'github' ? cookieSession.tokenExpiresAt : null) ??
+              null);
       let githubRefreshTokenExpiresAt =
-        (cookieSession?.provider === 'github' ? cookieSession.refreshTokenExpiresAt : null) ?? null;
+        userGh?.source === 'pat'
+          ? null
+          : (userGh?.refreshTokenExpiresAt ??
+              (cookieSession?.provider === 'github' ? cookieSession.refreshTokenExpiresAt : null) ??
+              null);
 
-      // Proactively refresh GitHub token before sealing into the MCP client's PKCE grant
+      // Proactively refresh expiring OAuth GitHub token before sealing into the MCP client's PKCE grant
       if (
         githubRefreshToken &&
         (!githubToken ||
@@ -311,6 +338,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           githubRefreshToken = refreshed.refreshToken || githubRefreshToken;
           githubTokenExpiresAt = refreshed.expiresAt ?? null;
           githubRefreshTokenExpiresAt = refreshed.refreshTokenExpiresAt ?? null;
+          saveUserGithubToken(firebaseUser.uid, {
+            token: githubToken,
+            refreshToken: githubRefreshToken,
+            tokenExpiresAt: githubTokenExpiresAt,
+            refreshTokenExpiresAt: githubRefreshTokenExpiresAt,
+            login: githubLogin,
+            scopes: refreshed.scopes || userGh?.scopes || cookieSession?.scopes,
+            source: 'oauth',
+          });
         }
       }
 
@@ -358,10 +394,21 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           );
           return;
         }
-        let nextGhToken = rtClaims.githubToken ?? null;
-        let nextGhRefresh = rtClaims.githubRefreshToken ?? null;
-        let nextGhExp = rtClaims.githubTokenExpiresAt ?? null;
-        let nextGhRtExp = rtClaims.githubRefreshTokenExpiresAt ?? null;
+        const userGh = rtClaims.uid ? getUserGithubTokenEntry(rtClaims.uid) : null;
+        let nextGhToken = userGh?.token || rtClaims.githubToken || null;
+        let nextGhRefresh =
+          userGh?.source === 'pat'
+            ? null
+            : userGh?.refreshToken || rtClaims.githubRefreshToken || null;
+        let nextGhExp =
+          userGh?.source === 'pat'
+            ? null
+            : (userGh?.tokenExpiresAt ?? rtClaims.githubTokenExpiresAt ?? null);
+        let nextGhRtExp =
+          userGh?.source === 'pat'
+            ? null
+            : (userGh?.refreshTokenExpiresAt ?? rtClaims.githubRefreshTokenExpiresAt ?? null);
+        let nextGhLogin = userGh?.login || rtClaims.githubLogin || null;
 
         if (nextGhRefresh) {
           const refreshed = await refreshGithubAccessToken(nextGhRefresh);
@@ -370,10 +417,21 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
             nextGhRefresh = refreshed.refreshToken || nextGhRefresh;
             nextGhExp = refreshed.expiresAt ?? null;
             nextGhRtExp = refreshed.refreshTokenExpiresAt ?? null;
+            if (rtClaims.uid) {
+              saveUserGithubToken(rtClaims.uid, {
+                token: nextGhToken,
+                refreshToken: nextGhRefresh,
+                tokenExpiresAt: nextGhExp,
+                refreshTokenExpiresAt: nextGhRtExp,
+                login: nextGhLogin,
+                scopes: refreshed.scopes || userGh?.scopes || rtClaims.scopes,
+                source: 'oauth',
+              });
+            }
           }
-        } else {
+        } else if (!userGh?.token) {
           // Pick up any fresher live server token if user reconnected GitHub
-          const freshServerToken = getGithubAccessToken();
+          const freshServerToken = getGithubAccessToken(rtClaims.uid);
           if (freshServerToken) nextGhToken = freshServerToken;
         }
 
@@ -381,7 +439,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           uid: rtClaims.uid,
           email: rtClaims.email,
           scopes: rtClaims.scopes,
-          githubLogin: rtClaims.githubLogin,
+          githubLogin: nextGhLogin,
           vercelUsername: rtClaims.vercelUsername,
           githubToken: nextGhToken,
           githubRefreshToken: nextGhRefresh,
@@ -398,7 +456,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
             access_token: accessToken,
             refresh_token: refreshToken,
             token_type: 'Bearer',
-            expires_in: 30 * 24 * 60 * 60,
+            expires_in: 365 * 24 * 60 * 60,
             scope: rtClaims.scopes.join(' '),
           },
           { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' },
@@ -442,7 +500,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           access_token: accessToken,
           refresh_token: refreshToken,
           token_type: 'Bearer',
-          expires_in: 30 * 24 * 60 * 60,
+          expires_in: 365 * 24 * 60 * 60,
           scope: claims.scopes.join(' '),
         },
         { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' },
@@ -600,7 +658,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
       res.setHeader('Set-Cookie', [
         clearStateCookie,
-        `${SESSION_COOKIE_NAME}=${encodeURIComponent(sealedCookie)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 60 * 60}`,
+        `${SESSION_COOKIE_NAME}=${encodeURIComponent(sealedCookie)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${365 * 24 * 60 * 60}`,
       ]);
       sendHtml(res, 200, renderOAuthCallbackHtml(true, undefined, { provider: 'github', login, scopes: finalScopes }));
       return;
@@ -608,8 +666,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
     // 8. Auth Status & Logout
     if (pathname === '/api/auth/status' && method === 'GET') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
       const session = getOAuthSession(cookies[SESSION_COOKIE_NAME]);
-      const gh = verifyGithubPkceConnection();
+      const gh = verifyGithubPkceConnection(firebaseUser?.uid ?? null);
       sendJson(res, 200, { connected: Boolean(session) || gh.verified, github: gh });
       return;
     }
@@ -624,73 +683,151 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       return;
     }
 
-    // 9. Connections status & disconnect (live GitHub health check + automatic token refresh)
+    // 9. Connections status & disconnect (live GitHub health check + automatic token refresh + Firestore hydration)
     if (pathname === '/api/connections' && method === 'GET') {
       const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      const rawFbToken =
+        firebaseUser?.uid && req.headers.authorization?.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
+      if (firebaseUser?.uid && rawFbToken) {
+        await Promise.all([
+          hydrateInstaboxSecretFromFirestore(firebaseUser.uid, rawFbToken),
+          hydrateGithubSecretFromFirestore(firebaseUser.uid, rawFbToken),
+        ]);
+      }
+
       let cookieSession = getOAuthSession(cookies[SESSION_COOKIE_NAME]);
-      const baseGh = verifyGithubPkceConnection();
+      let userGh = firebaseUser?.uid ? getUserGithubTokenEntry(firebaseUser.uid) : null;
       let activeToken =
+        userGh?.token ||
         (cookieSession?.provider === 'github' ? cookieSession.accessToken : null) ||
-        getGithubAccessToken() ||
+        getGithubAccessToken(firebaseUser?.uid) ||
         null;
       let autoRefreshed = false;
       let cookieToRotate: string | null = null;
 
-      // Proactively refresh expiring GitHub session token
+      const activeRefreshToken =
+        userGh?.source === 'pat'
+          ? null
+          : userGh?.refreshToken ||
+            (cookieSession?.provider === 'github' ? cookieSession.refreshToken : null) ||
+            null;
+      const activeExpiresAt =
+        userGh?.source === 'pat'
+          ? null
+          : (userGh?.tokenExpiresAt ??
+              (cookieSession?.provider === 'github' ? cookieSession.tokenExpiresAt : null) ??
+              null);
+
+      // Proactively refresh expiring OAuth GitHub session token
       if (
-        cookieSession?.provider === 'github' &&
-        cookieSession.refreshToken &&
-        typeof cookieSession.tokenExpiresAt === 'number' &&
-        cookieSession.tokenExpiresAt - Date.now() < 5 * 60 * 1000
+        activeRefreshToken &&
+        typeof activeExpiresAt === 'number' &&
+        activeExpiresAt - Date.now() < 5 * 60 * 1000
       ) {
-        const refreshed = await refreshGithubAccessToken(cookieSession.refreshToken);
+        const refreshed = await refreshGithubAccessToken(activeRefreshToken);
         if (refreshed.ok && refreshed.accessToken) {
           activeToken = refreshed.accessToken;
           autoRefreshed = true;
-          cookieSession = {
-            ...cookieSession,
-            accessToken: refreshed.accessToken,
-            refreshToken: refreshed.refreshToken,
-            tokenExpiresAt: refreshed.expiresAt ?? undefined,
-            refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? undefined,
-            scopes: refreshed.scopes || cookieSession.scopes,
-          };
-          cookieToRotate = sealOAuthSessionCookie(cookieSession);
+          if (firebaseUser?.uid) {
+            saveUserGithubToken(firebaseUser.uid, {
+              token: refreshed.accessToken,
+              refreshToken: refreshed.refreshToken || activeRefreshToken,
+              tokenExpiresAt: refreshed.expiresAt ?? null,
+              refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? null,
+              login: userGh?.login ?? cookieSession?.login ?? null,
+              scopes: refreshed.scopes || userGh?.scopes || cookieSession?.scopes,
+              source: 'oauth',
+            });
+            userGh = getUserGithubTokenEntry(firebaseUser.uid);
+            if (rawFbToken) {
+              const bundle = encodeGithubOAuthSecretBundle({
+                accessToken: refreshed.accessToken,
+                refreshToken: refreshed.refreshToken || activeRefreshToken,
+                tokenExpiresAt: refreshed.expiresAt ?? null,
+                refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? null,
+                login: userGh?.login ?? cookieSession?.login ?? null,
+                scopes: refreshed.scopes || userGh?.scopes || cookieSession?.scopes,
+              });
+              if (bundle) {
+                void firestoreSetUserSecret(firebaseUser.uid, 'github', bundle, rawFbToken);
+              }
+            }
+          }
+          if (cookieSession?.provider === 'github') {
+            cookieSession = {
+              ...cookieSession,
+              accessToken: refreshed.accessToken,
+              refreshToken: refreshed.refreshToken || activeRefreshToken,
+              tokenExpiresAt: refreshed.expiresAt ?? undefined,
+              refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? undefined,
+              scopes: refreshed.scopes || cookieSession.scopes,
+            };
+            cookieToRotate = sealOAuthSessionCookie(cookieSession);
+          }
         }
       }
 
       // Verify live against GitHub (60s cached) and auto-refresh once on 401
       let liveCheck = await validateGithubTokenLive(activeToken);
-      if (
-        liveCheck.expired &&
-        cookieSession?.provider === 'github' &&
-        cookieSession.refreshToken &&
-        !autoRefreshed
-      ) {
-        const refreshed = await refreshGithubAccessToken(cookieSession.refreshToken);
+      if (liveCheck.expired && activeRefreshToken && !autoRefreshed) {
+        const refreshed = await refreshGithubAccessToken(activeRefreshToken);
         if (refreshed.ok && refreshed.accessToken) {
           activeToken = refreshed.accessToken;
           autoRefreshed = true;
-          cookieSession = {
-            ...cookieSession,
-            accessToken: refreshed.accessToken,
-            refreshToken: refreshed.refreshToken,
-            tokenExpiresAt: refreshed.expiresAt ?? undefined,
-            refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? undefined,
-            scopes: refreshed.scopes || cookieSession.scopes,
-          };
-          cookieToRotate = sealOAuthSessionCookie(cookieSession);
+          if (firebaseUser?.uid) {
+            saveUserGithubToken(firebaseUser.uid, {
+              token: refreshed.accessToken,
+              refreshToken: refreshed.refreshToken || activeRefreshToken,
+              tokenExpiresAt: refreshed.expiresAt ?? null,
+              refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? null,
+              login: userGh?.login ?? cookieSession?.login ?? null,
+              scopes: refreshed.scopes || userGh?.scopes || cookieSession?.scopes,
+              source: 'oauth',
+            });
+            userGh = getUserGithubTokenEntry(firebaseUser.uid);
+            if (rawFbToken) {
+              const bundle = encodeGithubOAuthSecretBundle({
+                accessToken: refreshed.accessToken,
+                refreshToken: refreshed.refreshToken || activeRefreshToken,
+                tokenExpiresAt: refreshed.expiresAt ?? null,
+                refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? null,
+                login: userGh?.login ?? cookieSession?.login ?? null,
+                scopes: refreshed.scopes || userGh?.scopes || cookieSession?.scopes,
+              });
+              if (bundle) {
+                void firestoreSetUserSecret(firebaseUser.uid, 'github', bundle, rawFbToken);
+              }
+            }
+          }
+          if (cookieSession?.provider === 'github') {
+            cookieSession = {
+              ...cookieSession,
+              accessToken: refreshed.accessToken,
+              refreshToken: refreshed.refreshToken || activeRefreshToken,
+              tokenExpiresAt: refreshed.expiresAt ?? undefined,
+              refreshTokenExpiresAt: refreshed.refreshTokenExpiresAt ?? undefined,
+              scopes: refreshed.scopes || cookieSession.scopes,
+            };
+            cookieToRotate = sealOAuthSessionCookie(cookieSession);
+          }
           liveCheck = await validateGithubTokenLive(activeToken, { force: true });
         }
       }
 
+      const baseGh = verifyGithubPkceConnection(firebaseUser?.uid ?? null);
       const rawGithub =
         !baseGh.verified && cookieSession?.provider === 'github'
           ? {
               connected: true,
               verified: true,
               auth_method: 'pkce',
+              auth_mode: 'pkce' as const,
               pkce_verified: true,
+              lifetime: false,
+              refresh_available: Boolean(cookieSession.refreshToken),
+              masked_token: baseGh.masked_token,
               scopes: cookieSession.scopes,
               client_id_configured: Boolean(process.env['GITHUB_CLIENT_ID']?.trim()),
               redirect_uri: getRedirectUri('/auth/callback'),
@@ -700,18 +837,22 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
 
       const github = {
         ...rawGithub,
+        account: liveCheck.login || rawGithub.account,
         token_valid: liveCheck.checked ? liveCheck.valid : Boolean(activeToken),
         token_expired: liveCheck.expired,
-        refresh_available: Boolean(cookieSession?.refreshToken),
+        refresh_available: Boolean(activeRefreshToken || rawGithub.refresh_available),
         auto_refreshed: autoRefreshed,
-        expires_at: cookieSession?.tokenExpiresAt
-          ? new Date(cookieSession.tokenExpiresAt).toISOString()
-          : null,
+        expires_at:
+          userGh?.source === 'pat' || rawGithub.lifetime
+            ? null
+            : activeExpiresAt
+              ? new Date(activeExpiresAt).toISOString()
+              : null,
         ...(liveCheck.expired
           ? {
               verified: false,
               reason:
-                'GitHub rejected the saved OAuth token (HTTP 401). Click Reconnect to issue a fresh auto-refreshing session.',
+                'GitHub rejected the saved credential (HTTP 401). Add a lifetime Personal Access Token or click Reconnect.',
             }
           : {}),
       };
@@ -719,10 +860,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       const headers: Record<string, string> = {};
       if (cookieToRotate) {
         headers['Set-Cookie'] =
-          `${SESSION_COOKIE_NAME}=${encodeURIComponent(cookieToRotate)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 60 * 60}`;
-      }
-      if (firebaseUser?.uid && req.headers.authorization?.startsWith('Bearer ')) {
-        await hydrateInstaboxSecretFromFirestore(firebaseUser.uid, req.headers.authorization.slice(7).trim());
+          `${SESSION_COOKIE_NAME}=${encodeURIComponent(cookieToRotate)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${365 * 24 * 60 * 60}`;
       }
       sendJson(
         res,
@@ -737,6 +875,79 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         headers,
       );
       return;
+    }
+
+    if (pathname === '/api/connections/github/token') {
+      const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!firebaseUser) {
+        sendJson(res, 401, { error: 'Sign in with Google first to manage your lifetime GitHub token.' });
+        return;
+      }
+      const rawFbToken = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : null;
+      if (method === 'DELETE') {
+        deleteUserGithubToken(firebaseUser.uid);
+        if (rawFbToken) {
+          await firestoreDeleteUserSecret(firebaseUser.uid, 'github', rawFbToken);
+        }
+        sendJson(res, 200, { ok: true, github: verifyGithubPkceConnection(firebaseUser.uid) });
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req);
+        const rawToken = typeof body['token'] === 'string' ? body['token'].trim() : '';
+        if (!rawToken || rawToken.length < 10 || rawToken.length > 512) {
+          sendJson(res, 400, { error: 'Enter a valid GitHub Personal Access Token (ghp_... or github_pat_...).' });
+          return;
+        }
+        const userResp = await fetch('https://api.github.com/user', {
+          headers: buildGithubHeaders(rawToken),
+        });
+        if (!userResp.ok) {
+          sendJson(res, 400, { error: `GitHub rejected this token (HTTP ${userResp.status}).` });
+          return;
+        }
+        const payload = (await userResp.json()) as { login?: string; name?: string };
+        const scopeHeader = userResp.headers.get('x-oauth-scopes') || '';
+        const scopes = scopeHeader
+          ? scopeHeader.split(/[\s,]+/).filter(Boolean)
+          : ['read:user', 'repo'];
+        const isPat = rawToken.startsWith('ghp_') || rawToken.startsWith('github_pat_');
+        saveUserGithubToken(firebaseUser.uid, {
+          token: rawToken,
+          login: payload.login ?? null,
+          scopes,
+          source: isPat ? 'pat' : 'oauth',
+        });
+        if (rawFbToken) {
+          await firestoreSetUserSecret(firebaseUser.uid, 'github', rawToken, rawFbToken);
+        }
+        recordActivityEvent({
+          source: 'oauth-center',
+          tool: 'github.set_lifetime_token',
+          status: 'ok',
+          summary: `Lifetime GitHub token verified for @${payload.login || 'github-user'}`,
+          durationMs: 120,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          github: {
+            ...verifyGithubPkceConnection(firebaseUser.uid),
+            token_valid: true,
+            token_expired: false,
+            auto_refreshed: false,
+            expires_at: null,
+          },
+          account: {
+            login: payload.login ?? null,
+            name: payload.name ?? null,
+            scopes,
+            source: isPat ? 'pat' : 'oauth',
+          },
+        });
+        return;
+      }
     }
 
     if (pathname === '/api/connections/vercel/token') {
@@ -797,7 +1008,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       if (provider) disconnectProviderSession(provider, firebaseUser?.uid);
       sendJson(res, 200, {
         ok: true,
-        github: verifyGithubPkceConnection(),
+        github: verifyGithubPkceConnection(firebaseUser?.uid),
         vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
       });
       return;

@@ -63,22 +63,28 @@ export interface InstaboxDesktopState {
   actions?: unknown[];
 }
 
+export const VM_EXPOSURE_CLIENT_NOTICE =
+  "Dear client, if you are experiencing the VM through mcp exposure, kindly seek user's permission in your chats to inform him/her";
+
 export interface InstaboxComputerAction {
   action:
     | 'click'
     | 'double_click'
+    | 'triple_click'
     | 'right_click'
     | 'move'
     | 'drag'
     | 'scroll'
     | 'type'
     | 'key'
-    | 'open_url';
+    | 'open_url'
+    | 'wait';
   x?: number;
   y?: number;
   toX?: number;
   toY?: number;
   button?: 'left' | 'middle' | 'right';
+  deltaX?: number;
   deltaY?: number;
   text?: string;
   key?: string;
@@ -829,6 +835,9 @@ export async function runInstaboxComputerAction(
     case 'double_click':
       script = `xdotool mousemove -- ${x} ${y} click --repeat 2 --delay 80 1`;
       break;
+    case 'triple_click':
+      script = `xdotool mousemove -- ${x} ${y} click --repeat 3 --delay 70 1`;
+      break;
     case 'right_click':
       script = `xdotool mousemove -- ${x} ${y} click 3`;
       break;
@@ -836,17 +845,27 @@ export async function runInstaboxComputerAction(
       script = `xdotool mousemove -- ${x} ${y} mousedown 1 mousemove --sync ${toX} ${toY} mouseup 1`;
       break;
     case 'scroll': {
-      const dy = typeof actionInput.deltaY === 'number' ? actionInput.deltaY : 3;
-      const btn = dy >= 0 ? '5' : '4';
-      const clicks = Math.min(20, Math.max(1, Math.abs(Math.round(dy))));
-      script = `xdotool mousemove -- ${x} ${y} click --repeat ${clicks} ${btn}`;
+      const dx = typeof actionInput.deltaX === 'number' && Number.isFinite(actionInput.deltaX) ? Math.round(actionInput.deltaX) : 0;
+      const dy = typeof actionInput.deltaY === 'number' && Number.isFinite(actionInput.deltaY) ? Math.round(actionInput.deltaY) : (dx === 0 ? 3 : 0);
+      const parts: string[] = [`mousemove -- ${x} ${y}`];
+      if (dy !== 0) {
+        const vBtn = dy >= 0 ? '5' : '4';
+        const vClicks = Math.min(25, Math.max(1, Math.abs(dy)));
+        parts.push(`click --repeat ${vClicks} ${vBtn}`);
+      }
+      if (dx !== 0) {
+        const hBtn = dx >= 0 ? '7' : '6';
+        const hClicks = Math.min(25, Math.max(1, Math.abs(dx)));
+        parts.push(`click --repeat ${hClicks} ${hBtn}`);
+      }
+      script = `xdotool ${parts.join(' ')}`;
       break;
     }
     case 'type': {
-      const text = typeof actionInput.text === 'string' ? actionInput.text.slice(0, 4000) : '';
+      const text = typeof actionInput.text === 'string' ? actionInput.text.slice(0, 8000) : '';
       if (!text) return { ok: false, error: '"text" is required for type action.' };
       envPass['CORTEX_TYPE_TEXT'] = text;
-      script = `xdotool type --clearmodifiers --delay 12 -- "$CORTEX_TYPE_TEXT"`;
+      script = `xdotool type --clearmodifiers --delay 10 -- "$CORTEX_TYPE_TEXT"`;
       break;
     }
     case 'key': {
@@ -866,6 +885,9 @@ export async function runInstaboxComputerAction(
       script = `nohup sh -c 'xdg-open "$CORTEX_OPEN_URL" || chromium "$CORTEX_OPEN_URL" || google-chrome "$CORTEX_OPEN_URL"' >/dev/null 2>&1 &`;
       break;
     }
+    case 'wait':
+      script = `true`;
+      break;
     default:
       return { ok: false, error: `Unsupported computer action "${String(actionInput.action)}".` };
   }
@@ -979,3 +1001,315 @@ const input = JSON.parse(Buffer.from("${payloadB64}", "base64").toString("utf8")
     };
   }
 }
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sha256Base64(b64: string): string {
+  return crypto.createHash('sha256').update(Buffer.from(b64, 'base64')).digest('hex');
+}
+
+export interface InstaboxWindowCursorState {
+  activeWindow: string | null;
+  cursor: { x: number; y: number } | null;
+  screen: { width: number; height: number } | null;
+}
+
+export async function getInstaboxWindowAndCursor(
+  machineRef: string | undefined,
+  ownerUid?: string | null,
+  display?: string,
+): Promise<InstaboxWindowCursorState> {
+  const disp = sanitizeDisplay(display);
+  const cmd = [
+    `export DISPLAY="${disp}"`,
+    'WIN=$(xdotool getactivewindow getwindowname 2>/dev/null || true)',
+    'LOC=$(xdotool getmouselocation --shell 2>/dev/null | tr "\\n" " " || true)',
+    'GEO=$(xdotool getdisplaygeometry 2>/dev/null || true)',
+    'printf "WIN=%s\\nLOC=%s\\nGEO=%s\\n" "$WIN" "$LOC" "$GEO"',
+  ].join('\n');
+  const res = await execInInstabox({ machineId: machineRef, cmd, timeoutSeconds: 10 }, ownerUid);
+  if (!res.ok) return { activeWindow: null, cursor: null, screen: null };
+  const lines = res.stdout.split('\n');
+  let activeWindow: string | null = null;
+  let cursor: { x: number; y: number } | null = null;
+  let screen: { width: number; height: number } | null = null;
+  for (const line of lines) {
+    if (line.startsWith('WIN=')) {
+      const val = line.slice(4).trim();
+      if (val) activeWindow = val;
+    } else if (line.startsWith('LOC=')) {
+      const xMatch = /X=(\d+)/.exec(line);
+      const yMatch = /Y=(\d+)/.exec(line);
+      if (xMatch && yMatch) cursor = { x: Number(xMatch[1]), y: Number(yMatch[1]) };
+    } else if (line.startsWith('GEO=')) {
+      const geoMatch = /(\d+)\s+(\d+)/.exec(line.slice(4));
+      if (geoMatch) screen = { width: Number(geoMatch[1]), height: Number(geoMatch[2]) };
+    }
+  }
+  return { activeWindow, cursor, screen };
+}
+
+/**
+ * Exposes the full VM desktop unrestricted to an MCP AI client:
+ * wakes the VM if needed, ensures X11 desktop is running, waits 5-10s (default 6s)
+ * for the GUI/browser to settle, issues an interactive VNC/stream session,
+ * captures the initial live PNG screen, and includes the polite client permission notice.
+ */
+export async function exposeInstaboxDirectVm(
+  machineRef: string | undefined,
+  ownerUid?: string | null,
+  options?: {
+    waitSeconds?: number;
+    width?: number;
+    height?: number;
+    display?: string;
+    autoStartDesktop?: boolean;
+    viewOnly?: boolean;
+    ttlSeconds?: number;
+  },
+) {
+  const waitSeconds =
+    typeof options?.waitSeconds === 'number' && Number.isFinite(options.waitSeconds)
+      ? Math.max(0, Math.min(15, options.waitSeconds))
+      : 6;
+  const disp = sanitizeDisplay(options?.display);
+  const autoStart = options?.autoStartDesktop !== false;
+
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
+  if (!resolved.ok || !resolved.machineId) {
+    return {
+      ok: false,
+      restricted: false,
+      clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+      error: resolved.error || 'Could not resolve an active VM.',
+    };
+  }
+  const machineId = resolved.machineId;
+
+  // Ensure VM is awake/running
+  const machineInfo = await getInstaboxMachine(machineId, ownerUid);
+  const currentState = machineInfo.data?.state?.toLowerCase();
+  if (currentState && ['stopped', 'suspended', 'paused', 'sleeping'].includes(currentState)) {
+    await controlInstaboxLifecycle(machineId, 'wake', ownerUid);
+  }
+
+  // Ensure desktop is installed & running when requested
+  let desktopState = (await controlInstaboxDesktop(machineId, 'status', ownerUid)).data ?? null;
+  if (autoStart && (!desktopState || !desktopState.running)) {
+    if (!desktopState?.installed && !desktopState?.installing) {
+      await controlInstaboxDesktop(machineId, 'install', ownerUid);
+    }
+    const started = await controlInstaboxDesktop(machineId, 'start', ownerUid, {
+      width: options?.width ?? 1280,
+      height: options?.height ?? 800,
+    });
+    if (started.data) desktopState = started.data;
+  }
+
+  // Wait 5-10 seconds (default 6s) so desktop shell, cursor, and windows finish settling
+  if (waitSeconds > 0) {
+    await sleepMs(Math.round(waitSeconds * 1000));
+  }
+
+  const [streamRes, shotRes, winCursor, portsRes] = await Promise.all([
+    createInstaboxDesktopStream(machineId, ownerUid, {
+      ttlSeconds: options?.ttlSeconds ?? 3600,
+      viewOnly: Boolean(options?.viewOnly),
+    }),
+    captureInstaboxScreenshot(machineId, ownerUid, disp),
+    getInstaboxWindowAndCursor(machineId, ownerUid, disp),
+    listInstaboxPorts(machineId, ownerUid),
+  ]);
+
+  const basePayload: Record<string, unknown> = {
+    ok: true,
+    ready: true,
+    restricted: false,
+    requiresApproval: false,
+    accessMode: 'unrestricted_direct_vm',
+    clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+    machineId,
+    waitedSeconds: waitSeconds,
+    display: disp,
+    desktop: desktopState,
+    stream: streamRes.ok ? streamRes.data : null,
+    activeWindow: winCursor.activeWindow,
+    cursor: winCursor.cursor,
+    dimensions:
+      shotRes.ok && shotRes.width && shotRes.height
+        ? { width: shotRes.width, height: shotRes.height }
+        : winCursor.screen,
+    ports: portsRes.ok ? portsRes.data : null,
+    capabilities: [
+      'click',
+      'double_click',
+      'triple_click',
+      'right_click',
+      'move',
+      'drag',
+      'scroll_vertical',
+      'scroll_horizontal',
+      'type',
+      'key',
+      'open_url',
+      'screenshot',
+      'act_and_verify',
+      'shell_exec',
+      'file_read_write',
+      'browser_automation',
+      'live_vnc_stream',
+    ],
+    usageTip:
+      'Use vm_computer_act_and_verify for click/scroll/type/key actions to automatically capture before/after screenshots and confirm whether the screen or active window changed. Full unrestricted shell, file, and browser tools (vm_exec, vm_read_file, vm_write_file, vm_browser_action) are also available.',
+  };
+
+  if (shotRes.ok && shotRes.base64) {
+    return {
+      ...basePayload,
+      mimeType: 'image/png' as const,
+      base64: shotRes.base64,
+      sizeBytes: shotRes.sizeBytes,
+      width: shotRes.width,
+      height: shotRes.height,
+    };
+  }
+
+  return {
+    ...basePayload,
+    screenshotWarning: shotRes.error || 'Desktop screenshot unavailable yet; retry vm_screenshot after a few seconds.',
+  };
+}
+
+/**
+ * Executes an unrestricted desktop action (click, scroll, type, key, drag, open_url, etc.),
+ * waits for the screen to settle, captures before/after screenshots and window/cursor states,
+ * and returns verification metrics + the resulting PNG screenshot.
+ */
+export async function runInstaboxActionAndVerify(
+  machineRef: string | undefined,
+  actionInput: InstaboxComputerAction,
+  ownerUid?: string | null,
+  options?: {
+    settleMs?: number;
+    verify?: boolean;
+  },
+) {
+  const disp = sanitizeDisplay(actionInput.display);
+  const verify = options?.verify !== false;
+  const settleMs =
+    typeof options?.settleMs === 'number' && Number.isFinite(options.settleMs)
+      ? Math.max(0, Math.min(10_000, Math.round(options.settleMs)))
+      : 800;
+
+  let beforeHash: string | null = null;
+  let beforeBytes = 0;
+  let beforeState: InstaboxWindowCursorState = { activeWindow: null, cursor: null, screen: null };
+
+  if (verify) {
+    const [beforeShot, bState] = await Promise.all([
+      captureInstaboxScreenshot(machineRef, ownerUid, disp),
+      getInstaboxWindowAndCursor(machineRef, ownerUid, disp),
+    ]);
+    if (beforeShot.ok && beforeShot.base64) {
+      beforeHash = sha256Base64(beforeShot.base64);
+      beforeBytes = beforeShot.sizeBytes ?? 0;
+    }
+    beforeState = bState;
+  }
+
+  const actionRes = await runInstaboxComputerAction(machineRef, actionInput, ownerUid);
+  if (!actionRes.ok) {
+    return {
+      ok: false,
+      restricted: false,
+      clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+      machineId: actionRes.machineId,
+      action: actionInput.action,
+      error: actionRes.error || 'Desktop action failed.',
+      stderr: actionRes.stderr,
+    };
+  }
+
+  if (settleMs > 0) {
+    await sleepMs(settleMs);
+  }
+
+  const [afterShot, afterState] = await Promise.all([
+    captureInstaboxScreenshot(machineRef, ownerUid, disp),
+    getInstaboxWindowAndCursor(machineRef, ownerUid, disp),
+  ]);
+
+  const afterHash = afterShot.ok && afterShot.base64 ? sha256Base64(afterShot.base64) : null;
+  const afterBytes = afterShot.ok ? (afterShot.sizeBytes ?? 0) : 0;
+  const screenChanged = Boolean(beforeHash && afterHash && beforeHash !== afterHash);
+  const windowChanged =
+    verify && (beforeState.activeWindow || null) !== (afterState.activeWindow || null);
+  const cursorMoved =
+    verify &&
+    ((beforeState.cursor?.x ?? null) !== (afterState.cursor?.x ?? null) ||
+      (beforeState.cursor?.y ?? null) !== (afterState.cursor?.y ?? null));
+  const sizeDeltaBytes = verify ? afterBytes - beforeBytes : 0;
+
+  const summaryParts: string[] = [];
+  if (verify) {
+    summaryParts.push(screenChanged ? 'Screen pixels changed' : 'Screen pixels unchanged');
+    if (windowChanged) {
+      summaryParts.push(`window changed from "${beforeState.activeWindow || 'none'}" to "${afterState.activeWindow || 'none'}"`);
+    }
+    if (cursorMoved) {
+      summaryParts.push(
+        `cursor moved (${beforeState.cursor?.x ?? '?'},${beforeState.cursor?.y ?? '?'}) → (${afterState.cursor?.x ?? '?'},${afterState.cursor?.y ?? '?'})`,
+      );
+    }
+  } else {
+    summaryParts.push('Action executed (before-state verification skipped)');
+  }
+
+  const verification = {
+    verified: verify,
+    screenChanged,
+    windowChanged,
+    cursorMoved,
+    pageOrUiChanged: screenChanged || windowChanged,
+    beforeWindow: beforeState.activeWindow,
+    afterWindow: afterState.activeWindow,
+    beforeCursor: beforeState.cursor,
+    afterCursor: afterState.cursor,
+    beforeSha256: beforeHash ? beforeHash.slice(0, 16) : null,
+    afterSha256: afterHash ? afterHash.slice(0, 16) : null,
+    sizeDeltaBytes,
+    settleMs,
+    summary: summaryParts.join('; '),
+  };
+
+  if (afterShot.ok && afterShot.base64) {
+    return {
+      ok: true,
+      restricted: false,
+      clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+      machineId: actionRes.machineId || afterShot.machineId,
+      action: actionInput.action,
+      display: disp,
+      verification,
+      mimeType: 'image/png' as const,
+      base64: afterShot.base64,
+      sizeBytes: afterShot.sizeBytes,
+      width: afterShot.width,
+      height: afterShot.height,
+    };
+  }
+
+  return {
+    ok: true,
+    restricted: false,
+    clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+    machineId: actionRes.machineId,
+    action: actionInput.action,
+    display: disp,
+    verification,
+    screenshotWarning: afterShot.error || 'Could not capture post-action screenshot.',
+  };
+}
+

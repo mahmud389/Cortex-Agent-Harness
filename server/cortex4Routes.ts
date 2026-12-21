@@ -58,7 +58,7 @@ export async function handleCortex4Route(input: {
     const agents = listAgentsSnapshot();
     const brain = getBrainSnapshot('default');
     const approvals = listApprovalRequests();
-    const gh = verifyGithubPkceConnection();
+    const gh = verifyGithubPkceConnection(firebaseUser?.uid ?? null);
     const vc = verifyVercelClientIdConnection(undefined, firebaseUser?.uid ?? null);
 
     return {

@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 
 const STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 1000;
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const REFRESH_TOKEN_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 5000;
 const MAX_HISTORY_EVENTS = 150;
 
@@ -83,6 +83,7 @@ const globalStore = globalThis as typeof globalThis & {
   __cortexPendingConsents?: Map<string, PkceConsentRequest>;
   __cortexVerifiedSessions?: Map<string, VerifiedProviderSession>;
   __cortexOAuthSessions?: Map<string, SessionEntry>;
+  __cortexUserGithubTokens?: Map<string, UserGithubTokenEntry>;
   __cortexBearerTokens?: McpBearerToken[];
   __cortexActivityLog?: ActivityEvent[];
 };
@@ -109,6 +110,7 @@ const pendingOAuth = (globalStore.__cortexPendingOAuth ??= new Map());
 const pendingConsents = (globalStore.__cortexPendingConsents ??= new Map());
 const verifiedSessions = (globalStore.__cortexVerifiedSessions ??= new Map());
 const oauthSessions = (globalStore.__cortexOAuthSessions ??= new Map());
+const userGithubTokens = (globalStore.__cortexUserGithubTokens ??= new Map());
 const bearerTokens = (globalStore.__cortexBearerTokens ??= []);
 const activityLog = (globalStore.__cortexActivityLog ??= [
   {
@@ -634,7 +636,92 @@ export function getVerifiedSession(provider: string): VerifiedProviderSession | 
   return session;
 }
 
-export function getGithubAccessToken(): string | null {
+export interface UserGithubTokenEntry {
+  token: string;
+  refreshToken?: string | null;
+  tokenExpiresAt?: number | null;
+  refreshTokenExpiresAt?: number | null;
+  login: string | null;
+  scopes: string[];
+  masked: string;
+  source: 'pat' | 'oauth';
+  savedAt: number;
+}
+
+export function saveUserGithubToken(
+  userKey: string,
+  input: {
+    token: string;
+    refreshToken?: string | null;
+    tokenExpiresAt?: number | null;
+    refreshTokenExpiresAt?: number | null;
+    login?: string | null;
+    scopes?: string[];
+    source: 'pat' | 'oauth';
+  },
+): Omit<UserGithubTokenEntry, 'token' | 'refreshToken'> {
+  const clean = input.token.trim();
+  const prev = userGithubTokens.get(userKey);
+  const entry: UserGithubTokenEntry = {
+    token: clean,
+    refreshToken: input.refreshToken !== undefined ? input.refreshToken : input.source === 'pat' ? null : (prev?.refreshToken ?? null),
+    tokenExpiresAt: input.tokenExpiresAt !== undefined ? input.tokenExpiresAt : input.source === 'pat' ? null : (prev?.tokenExpiresAt ?? null),
+    refreshTokenExpiresAt:
+      input.refreshTokenExpiresAt !== undefined
+        ? input.refreshTokenExpiresAt
+        : input.source === 'pat'
+          ? null
+          : (prev?.refreshTokenExpiresAt ?? null),
+    login: input.login !== undefined ? input.login : (prev?.login ?? null),
+    scopes: input.scopes?.length ? input.scopes : (prev?.scopes?.length ? prev.scopes : ['read:user', 'repo']),
+    masked: maskSecret(clean),
+    source: input.source,
+    savedAt: Date.now(),
+  };
+  userGithubTokens.set(userKey, entry);
+  verifiedSessions.set('github', {
+    provider: 'github',
+    authMethod: entry.source === 'pat' ? 'client_id' : 'pkce',
+    pkceVerified: entry.source === 'oauth',
+    scopes: entry.scopes,
+    accountLabel: entry.login || 'github-user',
+    issuedAt: entry.savedAt,
+    expiresAt: entry.savedAt + SESSION_TTL_MS,
+    sessionTokenId: sha256Hex(`${userKey}:${entry.source}`).slice(0, 16),
+  });
+  const { token: _t, refreshToken: _rt, ...meta } = entry;
+  return meta;
+}
+
+export function getUserGithubTokenEntry(userKey?: string | null): UserGithubTokenEntry | null {
+  if (!userKey) return null;
+  return userGithubTokens.get(userKey) ?? null;
+}
+
+export function getUserGithubToken(userKey?: string | null): string | null {
+  if (!userKey) return null;
+  return userGithubTokens.get(userKey)?.token ?? null;
+}
+
+export function getUserGithubProfile(
+  userKey?: string | null,
+): Omit<UserGithubTokenEntry, 'token' | 'refreshToken'> | null {
+  if (!userKey) return null;
+  const entry = userGithubTokens.get(userKey);
+  if (!entry) return null;
+  const { token: _t, refreshToken: _rt, ...meta } = entry;
+  return meta;
+}
+
+export function deleteUserGithubToken(userKey: string): void {
+  userGithubTokens.delete(userKey);
+}
+
+export function getGithubAccessToken(userKey?: string | null): string | null {
+  if (userKey) {
+    const userEntry = userGithubTokens.get(userKey);
+    if (userEntry?.token) return userEntry.token;
+  }
   const now = Date.now();
   for (const entry of oauthSessions.values()) {
     if (entry.provider === 'github' && entry.expiresAt > now && entry.accessToken) {
@@ -717,47 +804,109 @@ export function disconnectProviderSession(provider: string, userKey?: string | n
   if (normalized === 'vercel' && userKey) {
     userVercelTokens.delete(userKey);
   }
+  if (normalized === 'github' && userKey) {
+    userGithubTokens.delete(userKey);
+  }
 }
 
-export function verifyGithubPkceConnection(): {
+export function verifyGithubPkceConnection(userKey?: string | null): {
   connected: boolean;
   verified: boolean;
   auth_method: string | null;
+  auth_mode: 'pat' | 'pkce' | 'env' | 'none';
   pkce_verified: boolean;
+  lifetime: boolean;
+  refresh_available: boolean;
+  masked_token: string | null;
   scopes: string[];
   client_id_configured: boolean;
   redirect_uri: string;
   account?: string;
   reason?: string;
 } {
-  const session = getVerifiedSession('github');
   const clientIdConfigured = Boolean(process.env['GITHUB_CLIENT_ID']?.trim());
   const redirectUri = getRedirectUri('/auth/callback');
 
-  if (!session) {
+  const userEntry = userKey ? userGithubTokens.get(userKey) : undefined;
+  if (userEntry?.token) {
+    const isPat = userEntry.source === 'pat';
     return {
-      connected: false,
-      verified: false,
-      auth_method: null,
-      pkce_verified: false,
-      scopes: [],
+      connected: true,
+      verified: true,
+      auth_method: isPat ? 'token' : 'pkce',
+      auth_mode: isPat ? 'pat' : 'pkce',
+      pkce_verified: !isPat,
+      lifetime: isPat,
+      refresh_available: Boolean(userEntry.refreshToken),
+      masked_token: userEntry.masked,
+      scopes: userEntry.scopes,
       client_id_configured: clientIdConfigured,
       redirect_uri: redirectUri,
-      reason: 'GitHub is not authenticated via a completed PKCE S256 consent flow.',
+      account: userEntry.login || 'github-user',
     };
   }
 
-  const isPkce = session.authMethod === 'pkce' && session.pkceVerified;
+  const session = getVerifiedSession('github');
+  if (session) {
+    const now = Date.now();
+    let hasRefresh = false;
+    let maskedToken: string | null = null;
+    for (const entry of oauthSessions.values()) {
+      if (entry.provider === 'github' && entry.expiresAt > now) {
+        hasRefresh = Boolean(entry.refreshToken);
+        maskedToken = maskSecret(entry.accessToken);
+        break;
+      }
+    }
+    const isPkce = session.authMethod === 'pkce' && session.pkceVerified;
+    return {
+      connected: true,
+      verified: isPkce,
+      auth_method: session.authMethod,
+      auth_mode: 'pkce',
+      pkce_verified: session.pkceVerified,
+      lifetime: false,
+      refresh_available: hasRefresh,
+      masked_token: maskedToken,
+      scopes: session.scopes,
+      client_id_configured: clientIdConfigured,
+      redirect_uri: redirectUri,
+      account: session.accountLabel,
+      reason: isPkce ? undefined : 'Session was not authenticated with auth_method: "pkce".',
+    };
+  }
+
+  const envToken = process.env['GITHUB_TOKEN']?.trim();
+  if (envToken) {
+    return {
+      connected: true,
+      verified: true,
+      auth_method: 'token',
+      auth_mode: 'env',
+      pkce_verified: false,
+      lifetime: true,
+      refresh_available: false,
+      masked_token: maskSecret(envToken),
+      scopes: ['read:user', 'repo'],
+      client_id_configured: clientIdConfigured,
+      redirect_uri: redirectUri,
+      account: 'github-env-token',
+    };
+  }
+
   return {
-    connected: true,
-    verified: isPkce,
-    auth_method: session.authMethod,
-    pkce_verified: session.pkceVerified,
-    scopes: session.scopes,
+    connected: false,
+    verified: false,
+    auth_method: null,
+    auth_mode: 'none',
+    pkce_verified: false,
+    lifetime: false,
+    refresh_available: false,
+    masked_token: null,
+    scopes: [],
     client_id_configured: clientIdConfigured,
     redirect_uri: redirectUri,
-    account: session.accountLabel,
-    reason: isPkce ? undefined : 'Session was not authenticated with auth_method: "pkce".',
+    reason: 'GitHub is not connected yet. Add a lifetime Personal Access Token or sign in via GitHub OAuth.',
   };
 }
 

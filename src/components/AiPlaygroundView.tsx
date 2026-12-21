@@ -172,7 +172,7 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
   const [inspectorTab, setInspectorTab] = useState<'logs' | 'artifacts' | 'preview'>('logs');
 
   const abortRef = useRef<AbortController | null>(null);
-  const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const feedContainerRef = useRef<HTMLDivElement | null>(null);
 
   const providerMeta = useMemo(
     () => PROVIDERS.find((p) => p.id === provider) || PROVIDERS[0],
@@ -185,7 +185,9 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
   const isVerified = Boolean(validated[provider]);
 
   useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = feedContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [entries, running]);
 
   const activeArtifact = useMemo(
@@ -523,7 +525,7 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
   };
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white dark:bg-black">
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full overflow-hidden bg-white dark:bg-black">
       {/* Top Bar */}
       <header className="px-3 sm:px-6 py-2 sm:py-3 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0">
@@ -741,10 +743,13 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
       )}
 
       {/* Main Split Stage: Agent Feed + Optional Live Inspector */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
         {/* Conversation & Tool Stream */}
-        <div className="flex-1 flex flex-col min-w-0">
-          <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-3 sm:py-5 pb-4 md:pb-6 space-y-3 sm:space-y-4">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          <div
+            ref={feedContainerRef}
+            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3 sm:px-6 py-3 sm:py-5 pb-4 md:pb-6 space-y-3 sm:space-y-4"
+          >
             {entries.length === 0 ? (
               <div className="h-full min-h-0 flex flex-col items-center justify-center text-center max-w-xl mx-auto px-2 sm:px-4 py-3 sm:py-8 space-y-2 sm:space-y-3">
                 <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0d0d0f] flex items-center justify-center shrink-0">
@@ -793,7 +798,7 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                   if (entry.role === 'user') {
                     return (
                       <div key={entry.id} className="flex justify-end">
-                        <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-black dark:bg-white text-white dark:text-black px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap">
+                        <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-black dark:bg-white text-white dark:text-black px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                           {entry.content}
                         </div>
                       </div>
@@ -841,7 +846,7 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                       )}
 
                       {entry.content ? (
-                        <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0c] px-4 py-3 text-[13px] leading-relaxed text-neutral-900 dark:text-neutral-100 whitespace-pre-wrap">
+                        <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0c] px-4 py-3 text-[13px] leading-relaxed text-neutral-900 dark:text-neutral-100 whitespace-pre-wrap break-words [overflow-wrap:anywhere] overflow-x-hidden">
                           {entry.content}
                         </div>
                       ) : running && entry.tools?.length === 0 ? (
@@ -853,7 +858,6 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
                     </div>
                   );
                 })}
-                <div ref={feedEndRef} />
               </div>
             )}
           </div>
@@ -900,7 +904,7 @@ export function AiPlaygroundView({ getFreshIdToken, totalTools }: AiPlaygroundVi
 
         {/* Side Inspector Drawer (Streaming Logs, Artifacts, Instant Preview) */}
         {inspectorOpen && (
-          <aside className="hidden lg:flex w-[380px] xl:w-[440px] border-l border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#080809] flex-col shrink-0">
+          <aside className="hidden lg:flex w-[380px] xl:w-[440px] min-h-0 overflow-hidden border-l border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#080809] flex-col shrink-0">
             <div className="h-10 px-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1">
               {(
                 [

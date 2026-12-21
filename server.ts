@@ -11,23 +11,32 @@ import {
   createBearerToken,
   createOAuthState,
   deleteOAuthSession,
+  deleteUserGithubToken,
   deleteUserVercelToken,
   disconnectProviderSession,
   getActivityEvents,
   getAppUrl,
   getEnvReadiness,
+  getGithubAccessToken,
   getOAuthSession,
   getRedirectUri,
+  getUserGithubTokenEntry,
   isAllowedRequestOrigin,
   listBearerTokens,
   recordActivityEvent,
   renderOAuthCallbackHtml,
   revokeBearerToken,
   saveOAuthSession,
+  saveUserGithubToken,
   saveUserVercelToken,
   verifyGithubPkceConnection,
   verifyVercelClientIdConnection,
 } from './server/oauthHelpers.ts';
+import {
+  buildGithubHeaders,
+  hydrateGithubSecretFromFirestore,
+  validateGithubTokenLive,
+} from './server/githubAuth.ts';
 import { executeMcpToolCall, handleJsonRpcMessage } from './server/mcpRouter.ts';
 import { verifyFirebaseBearerToken } from './server/firebaseAuth.ts';
 import { verifyPersonalBearerToken, verifyPkceAccessToken } from './server/oauthHelpers.ts';
@@ -51,8 +60,10 @@ import {
 import {
   firestoreCreateUserProject,
   firestoreDeleteUserProject,
+  firestoreDeleteUserSecret,
   firestoreGetDisposableProject,
   firestoreListUserProjects,
+  firestoreSetUserSecret,
 } from './server/firestoreRest.ts';
 import {
   extractSealedTokenFromUrlOrValue,
@@ -194,15 +205,125 @@ app.get('/api/connections', async (req, res) => {
   const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const rawFbToken = firebaseUser ? extractRawBearer(req.headers.authorization) : null;
   if (firebaseUser?.uid && rawFbToken) {
-    await hydrateInstaboxSecretFromFirestore(firebaseUser.uid, rawFbToken);
+    await Promise.all([
+      hydrateInstaboxSecretFromFirestore(firebaseUser.uid, rawFbToken),
+      hydrateGithubSecretFromFirestore(firebaseUser.uid, rawFbToken),
+    ]);
   }
+  const userGh = firebaseUser?.uid ? getUserGithubTokenEntry(firebaseUser.uid) : null;
+  const activeToken = userGh?.token || getGithubAccessToken(firebaseUser?.uid) || null;
+  const liveCheck = await validateGithubTokenLive(activeToken);
+  const baseGh = verifyGithubPkceConnection(firebaseUser?.uid ?? null);
+  const github = {
+    ...baseGh,
+    account: liveCheck.login || baseGh.account,
+    token_valid: liveCheck.checked ? liveCheck.valid : Boolean(activeToken),
+    token_expired: liveCheck.expired,
+    auto_refreshed: false,
+    expires_at:
+      userGh?.source === 'pat' || baseGh.lifetime
+        ? null
+        : userGh?.tokenExpiresAt
+          ? new Date(userGh.tokenExpiresAt).toISOString()
+          : null,
+    ...(liveCheck.expired
+      ? {
+          verified: false,
+          reason:
+            'GitHub rejected the saved credential (HTTP 401). Add a lifetime Personal Access Token or click Reconnect.',
+        }
+      : {}),
+  };
   res.json({
     primary_mcps: PRIMARY_MCPS,
     external_mcp_count: EXTERNAL_MCPS.length,
-    github: verifyGithubPkceConnection(),
+    github,
     vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
     catalog_secrets: listCatalogProviderSecrets(firebaseUser?.uid ?? null),
   });
+});
+
+// Per-user lifetime GitHub Personal Access Token management
+app.post('/api/connections/github/token', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!firebaseUser) {
+    res.status(401).json({ error: 'Sign in with Google first to manage your lifetime GitHub token.' });
+    return;
+  }
+  const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  if (!rawToken || rawToken.length < 10 || rawToken.length > 512) {
+    res.status(400).json({ error: 'Enter a valid GitHub Personal Access Token (ghp_... or github_pat_...).' });
+    return;
+  }
+  try {
+    const userResp = await fetch('https://api.github.com/user', {
+      headers: buildGithubHeaders(rawToken),
+    });
+    if (!userResp.ok) {
+      res.status(400).json({ error: `GitHub rejected this token (HTTP ${userResp.status}).` });
+      return;
+    }
+    const payload = (await userResp.json()) as { login?: string; name?: string };
+    const scopeHeader = userResp.headers.get('x-oauth-scopes') || '';
+    const scopes = scopeHeader ? scopeHeader.split(/[\s,]+/).filter(Boolean) : ['read:user', 'repo'];
+    const isPat = rawToken.startsWith('ghp_') || rawToken.startsWith('github_pat_');
+    saveUserGithubToken(firebaseUser.uid, {
+      token: rawToken,
+      login: payload.login ?? null,
+      scopes,
+      source: isPat ? 'pat' : 'oauth',
+    });
+    const rawFbToken = extractRawBearer(req.headers.authorization);
+    if (rawFbToken) {
+      await firestoreSetUserSecret(firebaseUser.uid, 'github', rawToken, rawFbToken);
+    }
+    recordActivityEvent({
+      source: 'oauth-center',
+      tool: 'github.set_lifetime_token',
+      status: 'ok',
+      summary: `Lifetime GitHub token verified for @${payload.login || 'github-user'}`,
+      durationMs: 120,
+    });
+    res.json({
+      ok: true,
+      github: {
+        ...verifyGithubPkceConnection(firebaseUser.uid),
+        token_valid: true,
+        token_expired: false,
+        auto_refreshed: false,
+        expires_at: null,
+      },
+      account: {
+        login: payload.login ?? null,
+        name: payload.name ?? null,
+        scopes,
+        source: isPat ? 'pat' : 'oauth',
+      },
+    });
+  } catch {
+    res.status(502).json({ error: 'Could not reach GitHub API to verify token.' });
+  }
+});
+
+app.delete('/api/connections/github/token', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
+  if (!firebaseUser) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  deleteUserGithubToken(firebaseUser.uid);
+  const rawFbToken = extractRawBearer(req.headers.authorization);
+  if (rawFbToken) {
+    await firestoreDeleteUserSecret(firebaseUser.uid, 'github', rawFbToken);
+  }
+  recordActivityEvent({
+    source: 'oauth-center',
+    tool: 'github.remove_lifetime_token',
+    status: 'warning',
+    summary: `Removed GitHub token for ${firebaseUser.email || firebaseUser.uid.slice(0, 8)}`,
+    durationMs: 1,
+  });
+  res.json({ ok: true, github: verifyGithubPkceConnection(firebaseUser.uid) });
 });
 
 // Per-user Vercel token management (validated live against Vercel API)
@@ -295,7 +416,7 @@ app.post('/api/connections/disconnect', async (req, res) => {
   }
   res.json({
     ok: true,
-    github: verifyGithubPkceConnection(),
+    github: verifyGithubPkceConnection(firebaseUser?.uid),
     vercel: verifyVercelClientIdConnection(undefined, firebaseUser?.uid),
   });
 });
@@ -451,7 +572,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 
     res.cookie(SESSION_COOKIE_NAME, sessionId, {
       ...BASE_COOKIE_OPTIONS,
-      maxAge: 30 * 24 * 60 * 60 * 1000,
+      maxAge: 365 * 24 * 60 * 60 * 1000,
     });
     res.type('html').send(renderOAuthCallbackHtml(true, undefined, { provider: 'github', login, scopes: finalScopes }));
   } catch (err) {
@@ -460,10 +581,11 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   }
 });
 
-app.get('/api/auth/status', (req, res) => {
+app.get('/api/auth/status', async (req, res) => {
+  const firebaseUser = await verifyFirebaseBearerToken(req.headers.authorization);
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
   const session = getOAuthSession(sid);
-  const gh = verifyGithubPkceConnection();
+  const gh = verifyGithubPkceConnection(firebaseUser?.uid ?? null);
   res.json({
     connected: Boolean(session) || gh.verified,
     github: gh,

@@ -302,19 +302,46 @@ function AppInner() {
       }
       if (toolsRes.result?.tools) setTools(toolsRes.result.tools);
       if (connRes?.github) {
-        setGithub((prev) => {
-          if (connRes.github.token_expired) return connRes.github;
-          if (connRes.github.verified) return connRes.github;
-          return prev?.verified && !prev?.token_expired ? prev : connRes.github;
-        });
-        if (connRes.github.verified && !connRes.github.token_expired) {
+        const ghRes = connRes.github as GithubConnectionStatus;
+        setGithub(ghRes);
+        if (ghRes.verified && !ghRes.token_expired) {
           void syncConnectionToFirestore(
             'github',
-            'pkce',
+            ghRes.auth_mode === 'pat' || ghRes.auth_mode === 'env' ? 'token' : 'pkce',
             true,
-            connRes.github.account,
-            connRes.github.scopes,
+            ghRes.account,
+            ghRes.scopes,
           );
+        } else if (user && fbToken) {
+          // Auto-hydrate persisted lifetime GitHub token from owner-only Firestore secrets across cold starts
+          const savedGhToken = await getUserSecret(user.uid, 'github');
+          if (savedGhToken && !savedGhToken.startsWith('gh_oauth:')) {
+            const hydrateResp = await fetch('/api/connections/github/token', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${fbToken}`,
+              },
+              body: JSON.stringify({ token: savedGhToken }),
+            });
+            if (hydrateResp.ok) {
+              const hydrated = (await hydrateResp.json()) as { github?: GithubConnectionStatus };
+              if (hydrated.github) {
+                setGithub(hydrated.github);
+                if (hydrated.github.verified && !hydrated.github.token_expired) {
+                  void syncConnectionToFirestore(
+                    'github',
+                    hydrated.github.auth_mode === 'pat' ? 'token' : 'pkce',
+                    true,
+                    hydrated.github.account,
+                    hydrated.github.scopes,
+                  );
+                }
+              }
+            }
+          } else if (ghRes.token_expired) {
+            void syncConnectionToFirestore('github', 'pkce', false, ghRes.account, ghRes.scopes);
+          }
         }
       }
       if (connRes?.vercel) {

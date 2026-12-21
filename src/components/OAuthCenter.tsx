@@ -61,6 +61,9 @@ export function OAuthCenter({
   const { user, signingIn, authError, signInWithGoogle, signOutUser, getFreshIdToken } = useFirebaseAuth();
   const [copied, setCopied] = useState(false);
   const [connectingGh, setConnectingGh] = useState(false);
+  const [showGithubTokenForm, setShowGithubTokenForm] = useState(false);
+  const [githubTokenInput, setGithubTokenInput] = useState('');
+  const [savingGithubToken, setSavingGithubToken] = useState(false);
   const [showVercelForm, setShowVercelForm] = useState(false);
   const [vercelTokenInput, setVercelTokenInput] = useState('');
   const [savingVercel, setSavingVercel] = useState(false);
@@ -227,6 +230,7 @@ export function OAuthCenter({
     if (user) {
       void deleteConnectionRecord(user.uid, provider);
       if (provider === 'vercel') void deleteUserSecret(user.uid, 'vercel');
+      if (provider === 'github') void deleteUserSecret(user.uid, 'github');
     }
     setConsentResult(null);
     setStatusMsg(`Disconnected ${provider}.`);
@@ -285,6 +289,72 @@ export function OAuthCenter({
     });
     setPendingConsent(null);
     onRefresh();
+  };
+
+  const handleSaveGithubToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = githubTokenInput.trim();
+    if (!clean) return;
+    setSavingGithubToken(true);
+    setStatusMsg(null);
+    try {
+      const fbToken = await getFreshIdToken();
+      if (!fbToken) {
+        setStatusMsg('Sign in with Google first to save your lifetime GitHub token.');
+        return;
+      }
+      const resp = await fetch('/api/connections/github/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${fbToken}`,
+        },
+        body: JSON.stringify({ token: clean }),
+      });
+      const rawText = await resp.text();
+      let data: {
+        ok?: boolean;
+        error?: string;
+        github?: GithubConnectionStatus;
+        account?: { login?: string | null; scopes?: string[]; source?: 'pat' | 'oauth' };
+      } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        data = { error: `Server returned HTTP ${resp.status}.` };
+      }
+      if (!resp.ok || !data.ok) {
+        setStatusMsg(data.error || `Could not verify GitHub token (HTTP ${resp.status}).`);
+        return;
+      }
+      if (user) {
+        void saveUserSecret(user.uid, 'github', clean);
+        void syncConnectionRecord(user.uid, 'github', {
+          authMethod: data.account?.source === 'pat' ? 'token' : 'pkce',
+          verified: true,
+          accountLabel: data.account?.login || 'github-user',
+          scopes: data.account?.scopes || ['read:user', 'repo'],
+        });
+      }
+      if (data.github) onGithubVerified?.(data.github);
+      setGithubTokenInput('');
+      setShowGithubTokenForm(false);
+      const acct = data.account?.login ? `@${data.account.login}` : 'your GitHub account';
+      setStatusMsg(
+        data.account?.source === 'pat'
+          ? `Lifetime GitHub token verified and saved for ${acct}. It will stay connected permanently across cold starts.`
+          : `GitHub token verified and saved for ${acct}.`,
+      );
+      onRefresh();
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error
+          ? `Could not verify GitHub token: ${err.message}`
+          : 'Network error while verifying GitHub token.',
+      );
+    } finally {
+      setSavingGithubToken(false);
+    }
   };
 
   const handleSaveVercelToken = async (e: React.FormEvent) => {
@@ -465,45 +535,60 @@ export function OAuthCenter({
           <span>refresh_token enabled</span>
         </div>
 
-        {/* GitHub PKCE Card */}
+        {/* GitHub Connection Card */}
         <div className="rounded-md bg-[#fafafa] dark:bg-black border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <McpIcon id="github" size={16} />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-black dark:text-white flex items-center gap-2">
-                  GitHub OAuth 2.0
-                  <span className="text-[10px] font-mono text-neutral-500">PKCE S256</span>
+                <div className="text-xs font-semibold text-black dark:text-white flex items-center gap-2 flex-wrap">
+                  GitHub Connection
+                  <span className="text-[10px] font-mono text-neutral-500">
+                    {github?.lifetime || github?.auth_mode === 'pat'
+                      ? 'Lifetime PAT'
+                      : 'PKCE S256'}
+                  </span>
                 </div>
                 <div className="text-[11px] flex items-center gap-1 text-neutral-600 dark:text-neutral-400">
                   {ghExpired ? (
                     <>
-                      <AlertTriangle size={11} className="text-black dark:text-white" />
-                      <span>Token expired (HTTP 401) — reconnect to refresh</span>
+                      <AlertTriangle size={11} className="text-black dark:text-white shrink-0" />
+                      <span>Token expired (HTTP 401) — set a lifetime token or reconnect</span>
                     </>
                   ) : ghActive ? (
                     <>
-                      <CheckCircle2 size={11} className="text-black dark:text-white" />
+                      <CheckCircle2 size={11} className="text-black dark:text-white shrink-0" />
                       <span>
-                        Verified ({github?.account || 'pkce-session'})
-                        {github?.refresh_available ? ' · auto-refresh active' : ''}
+                        Verified ({github?.account || 'github-session'})
+                        {github?.lifetime || github?.auth_mode === 'pat'
+                          ? ' · Lifetime token (never expires)'
+                          : github?.refresh_available
+                            ? ' · auto-refresh active'
+                            : ''}
                         {github?.auto_refreshed ? ' · refreshed' : ''}
                       </span>
                     </>
                   ) : (
-                    <span>Awaiting PKCE verification</span>
+                    <span>Use a lifetime PAT (recommended) or OAuth PKCE</span>
                   )}
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowGithubTokenForm((v) => !v)}
+                className="px-2.5 py-1.5 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-[11px] font-medium text-white dark:text-black cursor-pointer transition-colors"
+              >
+                {github?.lifetime ? 'Switch Token' : 'Use Lifetime Token'}
+              </button>
               <button
                 type="button"
                 onClick={handleConnectGithubPopup}
                 disabled={connectingGh}
-                className="px-2.5 py-1.5 rounded-md bg-black dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-[11px] font-medium text-white dark:text-black cursor-pointer transition-colors"
+                className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 hover:border-black dark:hover:border-neutral-500 text-[11px] text-neutral-700 dark:text-neutral-300 cursor-pointer"
               >
-                {connectingGh ? 'Waiting...' : ghActive || ghExpired ? 'Reconnect' : 'Connect'}
+                {connectingGh ? 'Waiting...' : ghActive || ghExpired ? 'OAuth Reconnect' : 'OAuth'}
               </button>
               {(ghActive || ghExpired) && (
                 <button
@@ -516,6 +601,48 @@ export function OAuthCenter({
               )}
             </div>
           </div>
+
+          {showGithubTokenForm && (
+            <form
+              onSubmit={handleSaveGithubToken}
+              className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-2"
+            >
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="password"
+                  value={githubTokenInput}
+                  onChange={(e) => setGithubTokenInput(e.target.value)}
+                  placeholder="Paste GitHub PAT (ghp_... or github_pat_...)"
+                  autoComplete="off"
+                  className="flex-1 px-3 py-2 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-black dark:text-white placeholder:text-neutral-500 focus:outline-none focus:border-black dark:focus:border-neutral-500"
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="submit"
+                    disabled={savingGithubToken || !githubTokenInput.trim()}
+                    className="px-3 py-2 rounded-md bg-black dark:bg-white disabled:opacity-50 text-xs font-medium text-white dark:text-black cursor-pointer"
+                  >
+                    {savingGithubToken ? 'Verifying...' : 'Save & Verify'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGithubTokenForm(false);
+                      setGithubTokenInput('');
+                    }}
+                    className="px-2.5 py-2 rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+              <p className="text-[10.5px] text-neutral-500">
+                Create a classic GitHub token with <span className="font-mono">repo</span> and{' '}
+                <span className="font-mono">read:user</span> scopes set to <span className="font-medium">No expiration</span>.
+                Stored securely in your private account vault and reused across all cold starts.
+              </p>
+            </form>
+          )}
 
           <div className="rounded-md bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 px-3 py-2 flex items-center justify-between gap-2">
             <span className="text-[10.5px] font-mono text-neutral-500 truncate">
@@ -621,7 +748,7 @@ export function OAuthCenter({
             <div>
               <h2 className="text-sm font-semibold text-black dark:text-white">Authorize Cortex MCP Client</h2>
               <p className="text-xs text-neutral-500 mt-0.5">
-                Explicitly approve or deny PKCE S256 scopes before a 30-day session + 90-day refresh token is issued.
+                Explicitly approve or deny PKCE S256 scopes before a long-lived session (1-year access + 10-year refresh) is issued.
               </p>
             </div>
             <span className="text-[11px] font-mono text-neutral-500 shrink-0">

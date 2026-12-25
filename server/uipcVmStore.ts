@@ -1,17 +1,21 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
 import type { InstaboxDesktopStreamInfo } from './instaboxClient.ts';
 import { VM_EXPOSURE_CLIENT_NOTICE } from './instaboxClient.ts';
 
 const MAX_EVENTS_PER_SESSION = 120;
 const MAX_SESSIONS = 200;
 const DEFAULT_TTL_SECONDS = 3600;
-const SEAL_VERSION = 'uipc1';
+const SEAL_VERSION = 'uipc2';
+const LEGACY_SEAL_VERSION = 'uipc1';
 
 export const UIPC_VM_INSTRUCTIONS = [
   'UIPC VM (User Interface Presentation for Clients of Virtual Machine) gives your user a live, embeddable window into the exact VM desktop you are controlling—compatible with chat UIs like ChatGPT, Claude, or any iframe/browser preview.',
   'Workflow:',
   '1. Call `uipc_vm` with `{ "action": "start", "title": "Working on your task...", "waitSeconds": 6 }` to wake the VM, start X11 if needed, issue an interactive live stream, and receive `embedUrl`, `iframeSnippet`, `markdownSnippet`, `screenshotUrl`, and an initial live PNG screenshot.',
-  '2. Present the live UIPC link directly in your chat reply (use `iframeSnippet` if your chat supports HTML embeds, `markdownSnippet` for inline live image + click-to-open, or share `embedUrl` directly) so the user can watch everything live.',
+  '2. Present the live UIPC link verbatim in your chat reply WITHOUT shortening or modifying `?t=...` (use `iframeSnippet` if your chat supports HTML embeds, `markdownSnippet` for inline live image + click-to-open, or share `embedUrl` directly) so the user can watch everything live.',
   '3. Continue using unrestricted VM exposure tools (`vm_expose_direct`, `vm_computer_act_and_verify`, `vm_computer_action`, `vm_exec`, `vm_browser_action`, `vm_screenshot`). Every action you execute is automatically mirrored into the live UIPC embed with click ripples, crosshair pins, cursor/window updates, and an action timeline.',
   '4. Optionally call `uipc_vm` with `{ "action": "announce", "sessionId": "...", "summary": "Opening browser settings" }` to narrate your next step directly inside the live viewport.',
   '5. Call `uipc_vm` with `{ "action": "close", "sessionId": "..." }` when finished.',
@@ -91,6 +95,21 @@ const globalStore = globalThis as typeof globalThis & {
 const sessions = (globalStore.__cortexUipcSessions ??= new Map<string, UipcVmSession>());
 const listeners = (globalStore.__cortexUipcListeners ??= new Map<string, Set<UipcListener>>());
 
+function readFirebaseProjectIdFallback(): string {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+      if (parsed?.projectId && parsed.projectId !== 'remixed-project-id') {
+        return parsed.projectId.trim();
+      }
+    }
+  } catch {
+    // Ignore read issues
+  }
+  return '';
+}
+
 function getUipcSealKey(): Buffer {
   const material =
     process.env['PKCE_STATE_SECRET']?.trim() ||
@@ -101,6 +120,8 @@ function getUipcSealKey(): Buffer {
     process.env['FIREBASE_PROJECT_ID']?.trim() ||
     process.env['VITE_FIREBASE_PROJECT_ID']?.trim() ||
     process.env['APP_URL']?.trim() ||
+    process.env['VERCEL_PROJECT_PRODUCTION_URL']?.trim() ||
+    readFirebaseProjectIdFallback() ||
     (globalStore.__cortexUipcSealFallback ??= crypto.randomBytes(32).toString('hex'));
 
   return crypto.createHash('sha256').update(`cortex-uipc-vm:${material}`, 'utf8').digest();
@@ -108,6 +129,11 @@ function getUipcSealKey(): Buffer {
 
 function base64UrlEncode(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function sanitizeToken(raw: string): string {
+  // Strip accidental trailing punctuation (including periods/parens) ChatGPT may append to URLs
+  return raw.trim().replace(/[^A-Za-z0-9_-]+$/, '');
 }
 
 function pruneSessions(): void {
@@ -127,34 +153,38 @@ function pruneSessions(): void {
   }
 }
 
+/**
+ * Seals a compact, URL-safe capability token (~150-220 chars) so ChatGPT never truncates it.
+ * Live VNC stream URLs/tokens are intentionally omitted and minted fresh on load/refresh by
+ * `/api/uipc/:id`, which also ensures cross-Lambda reliability on serverless deployments.
+ */
 export function sealUipcToken(session: UipcVmSession): string {
-  const payload: SealedUipcPayload = {
+  const expMs = Date.parse(session.expiresAt);
+  const expSec = Number.isFinite(expMs) ? Math.floor(expMs / 1000) : Math.floor(Date.now() / 1000) + DEFAULT_TTL_SECONDS;
+  const compact: Record<string, unknown> = {
     i: session.id,
     m: session.machineId,
-    t: session.title.slice(0, 120),
-    o: session.ownerUid ?? null,
-    d: session.display,
-    v: session.viewOnly,
-    c: session.createdAt,
-    e: session.expiresAt,
-    ...(session.stream?.wsUrl ? { w: session.stream.wsUrl } : {}),
-    ...(session.stream?.token ? { k: session.stream.token } : {}),
-    ...(session.stream?.url ? { u: session.stream.url } : {}),
-    ...(session.stream?.expiresAt ? { se: session.stream.expiresAt } : {}),
-    ...(session.dimensions ? { dw: session.dimensions.width, dh: session.dimensions.height } : {}),
+    t: session.title.slice(0, 64),
+    ...(session.ownerUid ? { o: session.ownerUid } : {}),
+    ...(session.display && session.display !== ':1' ? { d: session.display } : {}),
+    ...(session.viewOnly ? { v: 1 } : {}),
+    e: expSec,
   };
   const key = getUipcSealKey();
   const iv = crypto.randomBytes(12);
+  const deflated = zlib.deflateRawSync(Buffer.from(JSON.stringify(compact), 'utf8'), { level: 9 });
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const encrypted = Buffer.concat([cipher.update(deflated), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${SEAL_VERSION}.${base64UrlEncode(iv)}.${base64UrlEncode(tag)}.${base64UrlEncode(encrypted)}`;
 }
 
 export function unsealUipcToken(rawToken: string | undefined | null): UipcVmSession | null {
   if (!rawToken || typeof rawToken !== 'string') return null;
-  const trimmed = rawToken.trim();
-  if (!trimmed.startsWith(`${SEAL_VERSION}.`)) return null;
+  const trimmed = sanitizeToken(rawToken);
+  const isV2 = trimmed.startsWith(`${SEAL_VERSION}.`);
+  const isV1 = trimmed.startsWith(`${LEGACY_SEAL_VERSION}.`);
+  if (!isV2 && !isV1) return null;
   const parts = trimmed.split('.');
   if (parts.length !== 4) return null;
   try {
@@ -162,13 +192,20 @@ export function unsealUipcToken(rawToken: string | undefined | null): UipcVmSess
     const iv = Buffer.from(parts[1], 'base64url');
     const tag = Buffer.from(parts[2], 'base64url');
     const ciphertext = Buffer.from(parts[3], 'base64url');
+    if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) return null;
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-    const p = JSON.parse(decrypted) as SealedUipcPayload;
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const jsonBuf = isV2
+      ? zlib.inflateRawSync(decrypted, { maxOutputLength: 64 * 1024 })
+      : decrypted;
+    const p = JSON.parse(jsonBuf.toString('utf8')) as SealedUipcPayload & { e: string | number; v?: boolean | number };
     if (!p || !p.i || !p.m) return null;
-    const expMs = Date.parse(p.e);
+    const expMs = typeof p.e === 'number' ? p.e * 1000 : Date.parse(p.e);
     if (Number.isFinite(expMs) && expMs <= Date.now()) return null;
+    const expIso = Number.isFinite(expMs)
+      ? new Date(expMs).toISOString()
+      : new Date(Date.now() + DEFAULT_TTL_SECONDS * 1000).toISOString();
     const reconstructed: UipcVmSession = {
       id: p.i,
       title: p.t || 'Live UIPC VM Session',
@@ -177,7 +214,7 @@ export function unsealUipcToken(rawToken: string | undefined | null): UipcVmSess
       display: p.d || ':1',
       viewOnly: Boolean(p.v),
       createdAt: p.c || new Date().toISOString(),
-      expiresAt: p.e,
+      expiresAt: expIso,
       closed: false,
       stream:
         p.w || p.u

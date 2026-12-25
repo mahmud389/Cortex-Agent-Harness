@@ -151,7 +151,7 @@ function AppInner() {
     ? decodeURIComponent(window.location.pathname.slice(3).replace(/\/+$/, ''))
     : '';
   const uipcSessionId = window.location.pathname.startsWith('/uipc/')
-    ? decodeURIComponent(window.location.pathname.slice(6).replace(/\/+$/, ''))
+    ? decodeURIComponent(window.location.pathname.slice(6).replace(/\/+$/, '').split('/')[0] || '')
     : '';
 
   // Workspace local state

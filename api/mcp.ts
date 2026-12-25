@@ -69,7 +69,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   }
 
   const host = req.headers.host;
-  const proto = (req.headers['x-forwarded-proto'] as string) || 'https';
+  const rawProto = (req.headers['x-forwarded-proto'] as string) || 'https';
+  const proto = rawProto.split(',')[0].trim() || 'https';
   const baseUrl = host ? `${proto}://${host}` : getAppUrl();
 
   try {

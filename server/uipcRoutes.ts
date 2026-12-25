@@ -111,16 +111,38 @@ export async function handleUipcRoute(
   if (!lookup.found || !lookup.session) {
     sendJson(res, 404, {
       ok: false,
-      error: 'UIPC VM session not found. Pass a valid capability link (?t=...) or start a new session with uipc_vm.',
+      missingToken: !token,
+      error: !token
+        ? 'Missing capability token (?t=...) in the UIPC VM link. Ask the AI client to share the complete embedUrl returned by uipc_vm verbatim.'
+        : 'UIPC VM session not found or token could not be verified. Ask the AI client to start a fresh session with uipc_vm and share the full embedUrl.',
     });
     return true;
   }
 
   const session = lookup.session;
 
-  // GET /api/uipc/:id — JSON metadata + recent actions
+  // GET /api/uipc/:id — JSON metadata + recent actions (auto-mints live stream if reconstructed/expired)
   if (!subroute && method === 'GET') {
     const afterSeq = Number(searchParams.get('after') || 0);
+    const streamExpMs = session.stream?.expiresAt ? Date.parse(session.stream.expiresAt) : NaN;
+    const needsStream =
+      !session.stream?.wsUrl ||
+      !session.stream?.token ||
+      (Number.isFinite(streamExpMs) && streamExpMs <= Date.now() + 30_000);
+    if (needsStream && !(afterSeq > 0)) {
+      try {
+        const streamRes = await createInstaboxDesktopStream(session.machineId, session.ownerUid, {
+          ttlSeconds: 3600,
+          viewOnly: session.viewOnly,
+        });
+        if (streamRes.ok && streamRes.data) {
+          updateUipcSessionStream(session.id, streamRes.data);
+          session.stream = streamRes.data;
+        }
+      } catch {
+        // Viewer automatically falls back to live PNG snapshots if stream is unavailable
+      }
+    }
     const links = buildUipcLinks(baseUrl, session);
     sendJson(res, 200, {
       ok: true,

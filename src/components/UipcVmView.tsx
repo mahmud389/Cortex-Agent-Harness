@@ -93,13 +93,15 @@ interface ActiveRipple {
 
 function readTokenFromLocation(): string {
   try {
+    const clean = (val: string) => val.trim().replace(/[^A-Za-z0-9_-]+$/, '');
     const params = new URLSearchParams(window.location.search);
     const fromQuery = params.get('t') || params.get('token');
-    if (fromQuery) return fromQuery;
+    if (fromQuery) return clean(fromQuery);
     const hash = window.location.hash.replace(/^#/, '');
     if (hash) {
       const hashParams = new URLSearchParams(hash);
-      return hashParams.get('t') || hashParams.get('token') || '';
+      const fromHash = hashParams.get('t') || hashParams.get('token');
+      if (fromHash) return clean(fromHash);
     }
   } catch {
     // Ignore URL parse issues
@@ -179,6 +181,7 @@ export function UipcVmView({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [snapshotTick, setSnapshotTick] = useState(0);
+  const [snapshotError, setSnapshotError] = useState(false);
   const [ripple, setRipple] = useState<ActiveRipple | null>(null);
   const [latestCaption, setLatestCaption] = useState<UipcActionEvent | null>(null);
 
@@ -474,15 +477,32 @@ export function UipcVmView({
           </h1>
           <p className="text-xs text-neutral-400">{error || 'Invalid or missing capability link.'}</p>
         </div>
-        {!isEmbedded && onGoHome && (
-          <button
-            onClick={onGoHome}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-black text-xs font-medium hover:bg-neutral-200 transition-colors"
-          >
-            <Home size={13} />
-            Open Cortex
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {!expired && (
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setError(null);
+                void fetchSession(false);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-700 bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition-colors"
+            >
+              <RefreshCw size={13} />
+              Retry
+            </button>
+          )}
+          {!isEmbedded && onGoHome && (
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-black text-xs font-medium hover:bg-neutral-200 transition-colors"
+            >
+              <Home size={13} />
+              Open Cortex
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -627,15 +647,29 @@ export function UipcVmView({
             </div>
           ) : (
             <div className="relative w-full h-full flex items-center justify-center bg-[#050505] overflow-hidden">
+              {snapshotError ? (
+                <div className="flex flex-col items-center gap-2 text-center px-6">
+                  <MonitorPlay size={20} className="text-neutral-500 animate-pulse" />
+                  <p className="text-xs text-neutral-300">Waiting for VM desktop frame...</p>
+                  <p className="text-[10px] text-neutral-500">
+                    The VM display is warming up. Auto-retrying every 2.5s.
+                  </p>
+                </div>
+              ) : null}
               <img
                 key={snapshotTick}
                 src={screenshotSrc}
                 alt={`${session.title} live VM screen`}
-                className="max-w-full max-h-full object-contain"
+                onLoad={() => setSnapshotError(false)}
+                onError={() => setSnapshotError(true)}
+                className={`max-w-full max-h-full object-contain ${snapshotError ? 'hidden' : ''}`}
               />
               <button
                 type="button"
-                onClick={() => setSnapshotTick((n) => n + 1)}
+                onClick={() => {
+                  setSnapshotError(false);
+                  setSnapshotTick((n) => n + 1);
+                }}
                 className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-black/75 border border-neutral-700 text-[10px] text-neutral-200 hover:bg-black backdrop-blur-sm"
               >
                 <RefreshCw size={10} />

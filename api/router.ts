@@ -184,12 +184,21 @@ async function readFormOrJsonParams(req: VercelRequest): Promise<Record<string, 
 
 function getBaseUrl(req: IncomingMessage): string {
   const host = req.headers.host;
-  const proto = (req.headers['x-forwarded-proto'] as string) || 'https';
+  const rawProto = (req.headers['x-forwarded-proto'] as string) || 'https';
+  const proto = rawProto.split(',')[0].trim() || 'https';
   return host ? `${proto}://${host}` : getAppUrl();
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse) {
   const parsed = new URL(req.url || '/', 'http://localhost');
+  if (req.query && typeof req.query === 'object') {
+    for (const [k, v] of Object.entries(req.query)) {
+      if (!parsed.searchParams.has(k)) {
+        const val = Array.isArray(v) ? v[0] : v;
+        if (typeof val === 'string') parsed.searchParams.set(k, val);
+      }
+    }
+  }
   const routeParam = parsed.searchParams.get('route');
   const pathname = (routeParam ? `/${routeParam.replace(/^\/+/, '')}` : parsed.pathname).replace(/\/+$/, '') || '/';
   const method = (req.method || 'GET').toUpperCase();

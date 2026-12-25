@@ -11,6 +11,7 @@ import { HistoryView } from './components/HistoryView';
 import { OAuthCenter } from './components/OAuthCenter';
 import { LandingPage } from './components/LandingPage';
 import { DisposableProjectView } from './components/DisposableProjectView';
+import { UipcVmView } from './components/UipcVmView';
 import { CortexLogo } from './components/CortexLogo';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { ProjectIntelView } from './components/ProjectIntelView';
@@ -98,7 +99,7 @@ function AppInner() {
   });
   const selectView = useCallback((view: AppView) => {
     setActiveView(view);
-    if (window.location.pathname.startsWith('/p/')) return;
+    if (window.location.pathname.startsWith('/p/') || window.location.pathname.startsWith('/uipc/')) return;
     if (view === 'studio' && window.location.pathname !== '/studio') {
       window.history.pushState({}, '', '/studio');
     } else if (view !== 'studio' && window.location.pathname === '/studio') {
@@ -111,7 +112,7 @@ function AppInner() {
         setActiveView('studio');
       } else if (window.location.pathname === '/oauth/authorize') {
         setActiveView('oauth');
-      } else if (!window.location.pathname.startsWith('/p/')) {
+      } else if (!window.location.pathname.startsWith('/p/') && !window.location.pathname.startsWith('/uipc/')) {
         setActiveView((prev) => (prev === 'studio' || prev === 'oauth' ? 'overview' : prev));
       }
     };
@@ -148,6 +149,9 @@ function AppInner() {
 
   const sharedProjectId = window.location.pathname.startsWith('/p/')
     ? decodeURIComponent(window.location.pathname.slice(3).replace(/\/+$/, ''))
+    : '';
+  const uipcSessionId = window.location.pathname.startsWith('/uipc/')
+    ? decodeURIComponent(window.location.pathname.slice(6).replace(/\/+$/, ''))
     : '';
 
   // Workspace local state
@@ -431,6 +435,19 @@ function AppInner() {
       void refreshServerState();
     }
   };
+
+  // Public UIPC VM embed links (/uipc/:id?t=...) work directly in chat iframes without sign-in
+  if (uipcSessionId) {
+    return (
+      <UipcVmView
+        sessionId={uipcSessionId}
+        onGoHome={() => {
+          window.history.pushState({}, '', '/');
+          setActiveView('hub');
+        }}
+      />
+    );
+  }
 
   // Public disposable project links (/p/:id) work directly without requiring sign-in
   if (sharedProjectId) {

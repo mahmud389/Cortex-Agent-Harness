@@ -121,6 +121,16 @@ import {
   writeInstaboxFile,
   type InstaboxComputerAction,
 } from './instaboxClient.ts';
+import {
+  UIPC_VM_INSTRUCTIONS,
+  buildUipcLinks,
+  closeUipcSession,
+  createUipcSession,
+  getUipcSession,
+  listUipcSessions,
+  recordUipcEvent,
+  serializeUipcSessionPublic,
+} from './uipcVmStore.ts';
 import { executeStudioMcpTool, STUDIO_TOOL_NAMES } from './studioMcpTools.ts';
 
 interface JsonRpcRequest {
@@ -191,6 +201,17 @@ const KNOWN_ALIAS_TO_TOOL: Record<string, string> = {
   'instabox.processes': 'vm_list_processes',
   'instabox.metrics': 'vm_get_metrics',
   'instabox.ports': 'vm_manage_ports',
+  'uipc_vm.create_session': 'uipc_vm',
+  'uipc_vm.start': 'uipc_vm',
+  'uipc_vm.open': 'uipc_vm',
+  'uipc_vm.get_session': 'uipc_vm',
+  'uipc_vm.status': 'uipc_vm',
+  'uipc_vm.push_event': 'uipc_vm',
+  'uipc_vm.announce': 'uipc_vm',
+  'uipc_vm.screenshot': 'uipc_vm',
+  'uipc_vm.list': 'uipc_vm',
+  'uipc_vm.close_session': 'uipc_vm',
+  'uipc_vm.instructions': 'uipc_vm',
 };
 
 function resolveDispatchTarget(mcpId: string, rawTool: string): string | null {
@@ -3181,7 +3202,28 @@ export async function executeMcpToolCall(
         );
       }
 
-      const dispatched = await executeMcpToolCall(resolvedTool, forwardedParams, {
+      const dispatchArgs =
+        resolvedTool === 'uipc_vm' && typeof forwardedParams['action'] !== 'string'
+          ? {
+              ...forwardedParams,
+              action:
+                toolName === 'uipc_vm.push_event' || toolName === 'uipc_vm.announce'
+                  ? 'announce'
+                  : toolName === 'uipc_vm.get_session' || toolName === 'uipc_vm.status'
+                    ? 'status'
+                    : toolName === 'uipc_vm.close_session'
+                      ? 'close'
+                      : toolName === 'uipc_vm.list'
+                        ? 'list'
+                        : toolName === 'uipc_vm.instructions'
+                          ? 'instructions'
+                          : toolName === 'uipc_vm.screenshot'
+                            ? 'screenshot'
+                            : 'start',
+            }
+          : forwardedParams;
+
+      const dispatched = await executeMcpToolCall(resolvedTool, dispatchArgs, {
         ...ctx,
         _dispatchDepth: (ctx._dispatchDepth ?? 0) + 1,
       });
@@ -3336,6 +3378,23 @@ export async function executeMcpToolCall(
         },
         ctx.firebaseUser?.uid ?? null,
       );
+      if (res.ok) {
+        const cmdPreview =
+          typeof args['cmd'] === 'string'
+            ? args['cmd'].trim().slice(0, 90)
+            : Array.isArray(args['argv'])
+              ? args['argv'].join(' ').slice(0, 90)
+              : 'command';
+        recordUipcEvent(
+          {
+            action: 'shell_exec',
+            source: 'vm_exec',
+            summary: `Ran: ${cmdPreview} (exit ${res.exitCode})`,
+            status: res.exitCode === 0 ? 'ok' : 'warning',
+          },
+          { machineId: res.machineId || machineId, ownerUid: ctx.firebaseUser?.uid ?? null },
+        );
+      }
       return finish(
         res.ok,
         {
@@ -3427,6 +3486,31 @@ export async function executeMcpToolCall(
         viewOnly: Boolean(args['viewOnly']),
         ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 3600,
       });
+      if (res.ok) {
+        const exposed = res as {
+          machineId?: string;
+          activeWindow?: string | null;
+          cursor?: { x: number; y: number } | null;
+          dimensions?: { width: number; height: number } | null;
+          base64?: string;
+        };
+        recordUipcEvent(
+          {
+            action: 'vm_expose_direct',
+            source: 'vm_exposure',
+            summary: 'AI attached directly to VM desktop (unrestricted exposure)',
+            status: 'info',
+            activeWindow: exposed.activeWindow ?? null,
+            cursor: exposed.cursor ?? null,
+            dimensions: exposed.dimensions ?? null,
+          },
+          {
+            machineId: exposed.machineId || machineId,
+            ownerUid: ctx.firebaseUser?.uid ?? null,
+            screenshotBase64: exposed.base64 ?? null,
+          },
+        );
+      }
       return finish(
         Boolean(res.ok),
         res as unknown as Record<string, unknown>,
@@ -3440,6 +3524,22 @@ export async function executeMcpToolCall(
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const display = typeof args['display'] === 'string' ? args['display'] : undefined;
       const res = await captureInstaboxScreenshot(machineId, ctx.firebaseUser?.uid ?? null, display);
+      if (res.ok) {
+        recordUipcEvent(
+          {
+            action: 'screenshot',
+            source: 'vm_screenshot',
+            summary: `Captured VM screen (${res.width || '?'}×${res.height || '?'})`,
+            status: 'info',
+            dimensions: res.width && res.height ? { width: res.width, height: res.height } : null,
+          },
+          {
+            machineId: res.machineId || machineId,
+            ownerUid: ctx.firebaseUser?.uid ?? null,
+            screenshotBase64: res.base64 ?? null,
+          },
+        );
+      }
       return finish(
         res.ok,
         {
@@ -3468,6 +3568,37 @@ export async function executeMcpToolCall(
         display: typeof args['display'] === 'string' ? args['display'] : undefined,
       };
       const res = await runInstaboxComputerAction(machineId, actionInput, ctx.firebaseUser?.uid ?? null);
+      if (res.ok) {
+        const desc =
+          actionInput.action === 'type'
+            ? `Typed "${(actionInput.text || '').slice(0, 60)}"`
+            : actionInput.action === 'key'
+              ? `Pressed key ${actionInput.key}`
+              : actionInput.action === 'open_url'
+                ? `Opened ${actionInput.url}`
+                : actionInput.action === 'scroll'
+                  ? `Scrolled (${actionInput.deltaX ?? 0}, ${actionInput.deltaY ?? 3}) at (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`
+                  : `${actionInput.action} at (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`;
+        recordUipcEvent(
+          {
+            action: actionInput.action,
+            source: 'vm_computer',
+            summary: desc,
+            status: 'ok',
+            x: actionInput.x,
+            y: actionInput.y,
+            toX: actionInput.toX,
+            toY: actionInput.toY,
+            button: actionInput.button,
+            deltaX: actionInput.deltaX,
+            deltaY: actionInput.deltaY,
+            text: actionInput.text?.slice(0, 80),
+            key: actionInput.key,
+            url: actionInput.url,
+          },
+          { machineId: res.machineId || machineId, ownerUid: ctx.firebaseUser?.uid ?? null },
+        );
+      }
       return finish(
         res.ok,
         {
@@ -3499,12 +3630,287 @@ export async function executeMcpToolCall(
         settleMs: typeof args['settleMs'] === 'number' ? args['settleMs'] : 800,
         verify: args['verify'] !== false,
       });
+      if (res.ok) {
+        const verified = res as {
+          machineId?: string;
+          base64?: string;
+          width?: number | null;
+          height?: number | null;
+          verification?: {
+            summary?: string;
+            screenChanged?: boolean;
+            windowChanged?: boolean;
+            afterWindow?: string | null;
+            afterCursor?: { x: number; y: number } | null;
+          };
+        };
+        const label =
+          actionInput.action === 'type'
+            ? `Typed "${(actionInput.text || '').slice(0, 60)}"`
+            : actionInput.action === 'key'
+              ? `Key ${actionInput.key}`
+              : actionInput.action === 'open_url'
+                ? `Opened ${actionInput.url}`
+                : actionInput.action === 'scroll'
+                  ? `Scroll (${actionInput.deltaX ?? 0}, ${actionInput.deltaY ?? 3}) at (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`
+                  : `${actionInput.action} (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`;
+        recordUipcEvent(
+          {
+            action: actionInput.action,
+            source: 'vm_computer',
+            summary: `${label}${verified.verification?.summary ? ` · ${verified.verification.summary}` : ''}`,
+            status: 'ok',
+            x: actionInput.x,
+            y: actionInput.y,
+            toX: actionInput.toX,
+            toY: actionInput.toY,
+            button: actionInput.button,
+            deltaX: actionInput.deltaX,
+            deltaY: actionInput.deltaY,
+            text: actionInput.text?.slice(0, 80),
+            key: actionInput.key,
+            url: actionInput.url,
+            screenChanged: verified.verification?.screenChanged,
+            windowChanged: verified.verification?.windowChanged,
+            activeWindow: verified.verification?.afterWindow ?? null,
+            cursor: verified.verification?.afterCursor ?? null,
+            dimensions:
+              verified.width && verified.height
+                ? { width: verified.width, height: verified.height }
+                : null,
+          },
+          {
+            machineId: verified.machineId || machineId,
+            ownerUid: ctx.firebaseUser?.uid ?? null,
+            screenshotBase64: verified.base64 ?? null,
+          },
+        );
+      }
       return finish(
         res.ok,
         res as unknown as Record<string, unknown>,
         res.ok
           ? `vm_computer_act_and_verify(${actionInput.action}): ${res.verification?.summary || 'done'}`
           : `vm_computer_act_and_verify failed: ${(res as { error?: string }).error || 'error'}`,
+      );
+    }
+
+    case 'uipc_vm': {
+      const sub =
+        typeof args['action'] === 'string' && args['action'].trim()
+          ? args['action'].trim().toLowerCase()
+          : 'start';
+      const base = (ctx.baseUrl || getAppUrl()).replace(/\/+$/, '');
+      const ownerUid = ctx.firebaseUser?.uid ?? null;
+      const sessionId = typeof args['sessionId'] === 'string' ? args['sessionId'].trim() : '';
+
+      if (sub === 'instructions') {
+        return finish(
+          true,
+          {
+            ok: true,
+            tool: 'uipc_vm',
+            instructions: UIPC_VM_INSTRUCTIONS,
+            clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+          },
+          'Returned UIPC VM instructions',
+        );
+      }
+
+      if (sub === 'list') {
+        const list = listUipcSessions(ownerUid).map((s) => {
+          const links = buildUipcLinks(base, s);
+          return { ...serializeUipcSessionPublic(s, Math.max(0, s.nextSeq - 10)), embedUrl: links.embedUrl };
+        });
+        return finish(
+          true,
+          { ok: true, count: list.length, sessions: list, clientNotice: VM_EXPOSURE_CLIENT_NOTICE },
+          `Listed ${list.length} active UIPC VM session(s)`,
+        );
+      }
+
+      if (sub === 'close') {
+        if (!sessionId) {
+          return finish(false, { ok: false, error: '"sessionId" is required for action="close".' }, 'uipc_vm close missing sessionId');
+        }
+        const closed = closeUipcSession(sessionId);
+        return finish(
+          closed,
+          { ok: closed, sessionId, closed },
+          closed ? `Closed UIPC VM session ${sessionId}` : `UIPC VM session ${sessionId} not found`,
+        );
+      }
+
+      if (sub === 'status' || sub === 'get') {
+        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(ownerUid)[0] ?? null;
+        if (!target) {
+          return finish(false, { ok: false, error: 'No active UIPC VM session found. Call uipc_vm with action="start" first.' }, 'uipc_vm status not found');
+        }
+        const links = buildUipcLinks(base, target);
+        return finish(
+          true,
+          {
+            ok: true,
+            session: serializeUipcSessionPublic(target, 0),
+            ...links,
+            instructions: UIPC_VM_INSTRUCTIONS,
+            clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+          },
+          `Fetched UIPC VM session ${target.id}`,
+        );
+      }
+
+      if (sub === 'announce' || sub === 'push_event') {
+        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(ownerUid)[0] ?? null;
+        if (!target) {
+          return finish(false, { ok: false, error: 'No active UIPC VM session found. Call uipc_vm with action="start" first.' }, 'uipc_vm announce not found');
+        }
+        const summary =
+          typeof args['summary'] === 'string' && args['summary'].trim()
+            ? args['summary'].trim().slice(0, 280)
+            : 'AI step update';
+        const markerAction =
+          typeof args['markerAction'] === 'string' && args['markerAction'].trim()
+            ? args['markerAction'].trim()
+            : 'announce';
+        const emitted = recordUipcEvent(
+          {
+            action: markerAction,
+            source: 'uipc',
+            summary,
+            status: 'info',
+            x: typeof args['x'] === 'number' ? Math.round(args['x']) : undefined,
+            y: typeof args['y'] === 'number' ? Math.round(args['y']) : undefined,
+          },
+          { sessionId: target.id },
+        );
+        return finish(
+          true,
+          { ok: true, sessionId: target.id, event: emitted[0] ?? null, clientNotice: VM_EXPOSURE_CLIENT_NOTICE },
+          `Broadcast UIPC caption to ${target.id}`,
+        );
+      }
+
+      if (sub === 'screenshot') {
+        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(ownerUid)[0] ?? null;
+        const machineRef =
+          (typeof args['machineId'] === 'string' && args['machineId']) || target?.machineId || undefined;
+        const shot = await captureInstaboxScreenshot(
+          machineRef,
+          ownerUid,
+          typeof args['display'] === 'string' ? args['display'] : target?.display,
+        );
+        if (shot.ok && target) {
+          recordUipcEvent(
+            {
+              action: 'screenshot',
+              source: 'uipc',
+              summary: 'Updated live UIPC screenshot frame',
+              status: 'info',
+              dimensions: shot.width && shot.height ? { width: shot.width, height: shot.height } : null,
+            },
+            { sessionId: target.id, screenshotBase64: shot.base64 ?? null },
+          );
+        }
+        return finish(
+          shot.ok,
+          {
+            ...(shot as unknown as Record<string, unknown>),
+            sessionId: target?.id ?? null,
+            clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+          },
+          shot.ok ? `Captured UIPC VM screenshot` : `uipc_vm screenshot failed: ${shot.error}`,
+        );
+      }
+
+      // Default: start / create / open a live embeddable UIPC VM presentation session
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const exposed = await exposeInstaboxDirectVm(machineId, ownerUid, {
+        waitSeconds: typeof args['waitSeconds'] === 'number' ? args['waitSeconds'] : 6,
+        width: typeof args['width'] === 'number' ? args['width'] : 1280,
+        height: typeof args['height'] === 'number' ? args['height'] : 800,
+        display: typeof args['display'] === 'string' ? args['display'] : undefined,
+        autoStartDesktop: args['autoStartDesktop'] !== false,
+        viewOnly: Boolean(args['viewOnly']),
+        ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 3600,
+      });
+
+      if (!exposed.ok) {
+        return finish(
+          false,
+          {
+            ok: false,
+            error: (exposed as { error?: string }).error || 'Failed to start UIPC VM session.',
+            clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+          },
+          'uipc_vm start failed',
+        );
+      }
+
+      const expData = exposed as unknown as {
+        machineId: string;
+        display?: string;
+        stream?: { url?: string; expiresAt?: string; wsUrl?: string; token?: string; streamState?: string; viewOnly?: boolean } | null;
+        dimensions?: { width: number; height: number } | null;
+        activeWindow?: string | null;
+        cursor?: { x: number; y: number } | null;
+        base64?: string;
+        sizeBytes?: number;
+        width?: number | null;
+        height?: number | null;
+      };
+
+      const session = createUipcSession({
+        machineId: expData.machineId,
+        ownerUid,
+        title: typeof args['title'] === 'string' ? args['title'] : 'Live AI Virtual Machine',
+        display: expData.display || ':1',
+        viewOnly: Boolean(args['viewOnly']),
+        ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 3600,
+        stream: expData.stream ?? null,
+        dimensions: expData.dimensions ?? null,
+        activeWindow: expData.activeWindow ?? null,
+        cursor: expData.cursor ?? null,
+        initialScreenshotBase64: expData.base64 ?? null,
+      });
+
+      const links = buildUipcLinks(base, session);
+      const responsePayload: Record<string, unknown> = {
+        ok: true,
+        restricted: false,
+        requiresApproval: false,
+        sessionId: session.id,
+        machineId: session.machineId,
+        title: session.title,
+        viewOnly: session.viewOnly,
+        expiresAt: session.expiresAt,
+        embedUrl: links.embedUrl,
+        liveViewUrl: links.liveViewUrl,
+        screenshotUrl: links.screenshotUrl,
+        eventsStreamUrl: links.eventsStreamUrl,
+        iframeSnippet: links.iframeSnippet,
+        markdownSnippet: links.markdownSnippet,
+        stream: expData.stream ?? null,
+        activeWindow: expData.activeWindow ?? null,
+        cursor: expData.cursor ?? null,
+        dimensions: session.dimensions,
+        instructions: UIPC_VM_INSTRUCTIONS,
+        clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+        ...(expData.base64
+          ? {
+              mimeType: 'image/png',
+              base64: expData.base64,
+              sizeBytes: expData.sizeBytes,
+              width: expData.width,
+              height: expData.height,
+            }
+          : {}),
+      };
+
+      return finish(
+        true,
+        responsePayload,
+        `Started live UIPC VM embed session ${session.id} (${session.machineId})`,
       );
     }
 
@@ -3522,6 +3928,18 @@ export async function executeMcpToolCall(
         },
         ctx.firebaseUser?.uid ?? null,
       );
+      if (res.ok) {
+        recordUipcEvent(
+          {
+            action: `browser_${action}`,
+            source: 'vm_browser',
+            summary: `Browser ${action}${args['url'] ? `: ${String(args['url']).slice(0, 80)}` : args['selector'] ? ` (${String(args['selector']).slice(0, 50)})` : ''}`,
+            status: 'ok',
+            url: typeof args['url'] === 'string' ? args['url'] : undefined,
+          },
+          { machineId: res.machineId || machineId, ownerUid: ctx.firebaseUser?.uid ?? null },
+        );
+      }
       return finish(
         res.ok,
         res as unknown as Record<string, unknown>,
@@ -3686,7 +4104,7 @@ export async function handleJsonRpcMessage(
           capabilities: {
             tools: { listChanged: false },
           },
-          instructions: `${VM_EXPOSURE_CLIENT_NOTICE}. Direct unrestricted VM exposure is available via vm_expose_direct (5-10s settle wait + live desktop stream + initial PNG screenshot) and vm_computer_act_and_verify (click/scroll/type/key with automatic before/after screen change verification).`,
+          instructions: `${VM_EXPOSURE_CLIENT_NOTICE}. Direct unrestricted VM exposure is available via vm_expose_direct (5-10s settle wait + live desktop stream + initial PNG screenshot) and vm_computer_act_and_verify (click/scroll/type/key with automatic before/after screen change verification). For live chat embedding like ChatGPT, call uipc_vm (action="start") to get an embeddable /uipc/:id URL, iframeSnippet, and markdownSnippet that mirrors every click, scroll, type, and command live.`,
         },
       };
 

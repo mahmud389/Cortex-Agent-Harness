@@ -76,6 +76,7 @@ import { handleStudioRoute } from './server/studioRoutes.ts';
 import { hydrateInstaboxSecretFromFirestore } from './server/instaboxClient.ts';
 import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from './server/browserWorker.ts';
 import { runAiPlaygroundStream, validateAiProviderKey } from './server/aiPlaygroundRoutes.ts';
+import { handleUipcRoute } from './server/uipcRoutes.ts';
 
 dotenv.config();
 
@@ -894,6 +895,28 @@ app.delete('/api/projects/:id', async (req, res) => {
     deleted_memory: deletedMem,
     deleted_firestore: deletedFs,
   });
+});
+
+// UIPC VM live embed & action mirroring endpoints (shared handler with api/router.ts)
+app.all(/^\/api\/uipc(?:\/.*)?$/, async (req, res) => {
+  try {
+    const parsed = new URL(req.originalUrl || req.url, 'http://localhost');
+    const baseUrl = getRequestBaseUrl(req);
+    const handled = await handleUipcRoute(
+      req,
+      res,
+      parsed.pathname.replace(/\/+$/, ''),
+      parsed.searchParams,
+      baseUrl,
+    );
+    if (!handled && !res.writableEnded) {
+      res.status(404).json({ ok: false, error: 'Unknown UIPC VM endpoint.' });
+    }
+  } catch (err) {
+    if (!res.writableEnded) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'UIPC VM error' });
+    }
+  }
 });
 
 // Browser Lab & Worker execution route (parity with api/router.ts)

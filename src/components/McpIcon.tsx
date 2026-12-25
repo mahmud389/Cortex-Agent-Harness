@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Monitor,
   MonitorCheck,
+  MonitorPlay,
   Plug,
   Search,
   Share2,
@@ -158,6 +159,12 @@ export function McpIcon({ id, size = 18 }: { id: string; size?: number }) {
       return (
         <div className={`${TILE_BASE} bg-neutral-50 dark:bg-[#0d0d0d] border-neutral-200 dark:border-neutral-800 text-rose-600 dark:text-rose-400`}>
           <GitCompare size={s} />
+        </div>
+      );
+    case 'uipc_vm':
+      return (
+        <div className={`${TILE_BASE} bg-black dark:bg-white border-black dark:border-white text-white dark:text-black`}>
+          <MonitorPlay size={s} />
         </div>
       );
     case 'web_fetch':

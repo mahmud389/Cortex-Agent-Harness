@@ -89,6 +89,7 @@ import { handleStudioRoute } from '../server/studioRoutes.ts';
 import { hydrateInstaboxSecretFromFirestore } from '../server/instaboxClient.ts';
 import { runAiPlaygroundStream, validateAiProviderKey } from '../server/aiPlaygroundRoutes.ts';
 import { verifyPersonalBearerToken, verifyPkceAccessToken } from '../server/oauthHelpers.ts';
+import { handleUipcRoute } from '../server/uipcRoutes.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -205,6 +206,13 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   }
 
   try {
+    // 0. Public capability-token UIPC VM presentation endpoints (CORS & frame-ancestors *)
+    if (pathname.startsWith('/api/uipc')) {
+      if (await handleUipcRoute(req, res, pathname, parsed.searchParams, baseUrl)) {
+        return;
+      }
+    }
+
     // 1. RFC 9728 Protected Resource Metadata
     if (pathname === '/.well-known/oauth-protected-resource' || pathname === '/api/oauth/protected-resource') {
       sendJson(

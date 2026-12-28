@@ -1,4 +1,4 @@
-import { hydrateInstaboxSecretFromFirestore, resolveInstaboxConfig } from './instaboxClient.ts';
+import { hydrateInstaboxSecretFromFirestore, registerInstaboxUserEmail, resolveInstaboxConfig } from './instaboxClient.ts';
 import type { VerifiedFirebaseUser } from './firebaseAuth.ts';
 import type { PkceAccessTokenClaims } from './oauthHelpers.ts';
 import {
@@ -122,6 +122,7 @@ export async function handleStudioRoute(req: StudioRouteRequest): Promise<Studio
       data: { ok: false, error: 'Sign in with Google before accessing Cortex Studio.' },
     };
   }
+  registerInstaboxUserEmail(identity.uid, identity.email);
   await hydrateInstaboxSecretFromFirestore(identity.uid, req.firebaseIdToken ?? null);
 
   const machineId =
@@ -141,7 +142,7 @@ export async function handleStudioRoute(req: StudioRouteRequest): Promise<Studio
     // 1. Health, Authorization, Sessions & Audit
     if ((pathname === '/api/studio' || pathname === '/api/studio/health') && method === 'GET') {
       const vmAuth = authorizeVmAccess(identity);
-      const cfg = resolveInstaboxConfig(identity.uid);
+      const cfg = resolveInstaboxConfig(identity.uid, identity.email);
       return {
         handled: true,
         status: 200,

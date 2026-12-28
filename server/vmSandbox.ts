@@ -95,8 +95,11 @@ const globalVmSbx = globalThis as typeof globalThis & {
 };
 const vmCapsCache = (globalVmSbx.__cortexVmSandboxCaps ??= new Map());
 
-export function isVmSandboxAvailable(ownerUid?: string | null): boolean {
-  return resolveInstaboxConfig(ownerUid).configured;
+export function isVmSandboxAvailable(
+  ownerUid?: string | null,
+  ownerEmail?: string | null,
+): boolean {
+  return resolveInstaboxConfig(ownerUid, ownerEmail).configured;
 }
 
 function getVmUserSandboxRoot(ownerUid?: string | null): string {

@@ -11,6 +11,8 @@ import {
 import {
   captureInstaboxScreenshot,
   createInstaboxDesktopStream,
+  registerInstaboxUserEmail,
+  resolveInstaboxConfig,
 } from './instaboxClient.ts';
 
 function setEmbedCorsHeaders(res: ServerResponse): void {
@@ -120,6 +122,18 @@ export async function handleUipcRoute(
   }
 
   const session = lookup.session;
+  if (session.ownerUid && session.ownerEmail) {
+    registerInstaboxUserEmail(session.ownerUid, session.ownerEmail);
+  }
+  const sessionVmCfg = resolveInstaboxConfig(session.ownerUid, session.ownerEmail);
+  if (!sessionVmCfg.configured) {
+    sendJson(res, 403, {
+      ok: false,
+      restricted: true,
+      error: sessionVmCfg.reason || 'VM access is restricted for this UIPC session.',
+    });
+    return true;
+  }
 
   // GET /api/uipc/:id — JSON metadata + recent actions (auto-mints live stream if reconstructed/expired)
   if (!subroute && method === 'GET') {

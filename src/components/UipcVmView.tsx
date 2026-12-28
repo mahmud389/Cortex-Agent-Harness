@@ -87,8 +87,10 @@ interface ActiveRipple {
   id: string;
   xPct: number;
   yPct: number;
+  toXPct?: number;
+  toYPct?: number;
   label: string;
-  kind: 'click' | 'scroll' | 'move' | 'note';
+  kind: 'click' | 'drag' | 'scroll' | 'move' | 'note';
 }
 
 function readTokenFromLocation(): string {
@@ -203,18 +205,25 @@ export function UipcVmView({
       if (typeof px === 'number' && typeof py === 'number' && width > 0 && height > 0) {
         const xPct = Math.max(2, Math.min(98, (px / width) * 100));
         const yPct = Math.max(2, Math.min(98, (py / height) * 100));
+        const hasTarget = typeof evt.toX === 'number' && typeof evt.toY === 'number';
+        const toXPct = hasTarget ? Math.max(2, Math.min(98, ((evt.toX as number) / width) * 100)) : undefined;
+        const toYPct = hasTarget ? Math.max(2, Math.min(98, ((evt.toY as number) / height) * 100)) : undefined;
         const act = evt.action.toLowerCase();
         const kind: ActiveRipple['kind'] = act.includes('scroll')
           ? 'scroll'
-          : act.includes('click') || act.includes('drag')
-            ? 'click'
-            : act.includes('move')
-              ? 'move'
-              : 'note';
+          : act.includes('drag') || act.includes('click_and_move')
+            ? 'drag'
+            : act.includes('click')
+              ? 'click'
+              : act.includes('move')
+                ? 'move'
+                : 'note';
         setRipple({
           id: evt.id,
           xPct,
           yPct,
+          toXPct,
+          toYPct,
           label: evt.summary,
           kind,
         });
@@ -678,8 +687,26 @@ export function UipcVmView({
             </div>
           )}
 
-          {/* Live AI Action Overlay (Click Ripple, Crosshair, Fading Caption) */}
+          {/* Live AI Action Overlay (Click Ripple, Drag Trail, Crosshair, Fading Caption) */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden z-20">
+            {ripple && typeof ripple.toXPct === 'number' && typeof ripple.toYPct === 'number' && (
+              <svg
+                key={`${ripple.id}-trail`}
+                className="absolute inset-0 w-full h-full"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+              >
+                <line
+                  x1={ripple.xPct}
+                  y1={ripple.yPct}
+                  x2={ripple.toXPct}
+                  y2={ripple.toYPct}
+                  stroke="#34D399"
+                  strokeWidth="0.6"
+                  strokeDasharray="1.5 1"
+                />
+              </svg>
+            )}
             {ripple && (
               <div
                 key={ripple.id}
@@ -688,14 +715,32 @@ export function UipcVmView({
               >
                 <div
                   className={`w-10 h-10 rounded-full border-2 animate-ping opacity-80 ${
-                    ripple.kind === 'scroll' ? 'border-sky-400' : 'border-white'
+                    ripple.kind === 'scroll'
+                      ? 'border-sky-400'
+                      : ripple.kind === 'drag'
+                        ? 'border-emerald-400'
+                        : 'border-white'
                   }`}
                 />
                 <div
                   className={`absolute inset-0 m-auto w-3 h-3 rounded-full border border-black shadow-lg ${
-                    ripple.kind === 'scroll' ? 'bg-sky-400' : 'bg-white'
+                    ripple.kind === 'scroll'
+                      ? 'bg-sky-400'
+                      : ripple.kind === 'drag'
+                        ? 'bg-emerald-400'
+                        : 'bg-white'
                   }`}
                 />
+              </div>
+            )}
+            {ripple && typeof ripple.toXPct === 'number' && typeof ripple.toYPct === 'number' && (
+              <div
+                key={`${ripple.id}-end`}
+                className="absolute -translate-x-1/2 -translate-y-1/2"
+                style={{ left: `${ripple.toXPct}%`, top: `${ripple.toYPct}%` }}
+              >
+                <div className="w-8 h-8 rounded-full border-2 border-emerald-400 animate-ping opacity-80" />
+                <div className="absolute inset-0 m-auto w-3 h-3 rounded-full border border-black bg-emerald-400 shadow-lg" />
               </div>
             )}
 

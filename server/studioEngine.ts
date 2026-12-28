@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildVmAccessRequiredPayload,
   controlInstaboxDesktop,
   controlInstaboxLifecycle,
   execInInstabox,
@@ -31,7 +32,7 @@ import {
 } from './studioSecurity.ts';
 
 export interface StudioExecutionProvider {
-  getConfig(ownerUid?: string | null): InstaboxConfig;
+  getConfig(ownerUid?: string | null, ownerEmail?: string | null): InstaboxConfig;
   exec(
     input: {
       machineId?: string;
@@ -158,16 +159,18 @@ function checkGate(
 ): { ok: true; provider: StudioExecutionProvider } | { ok: false; result: StudioResult } {
   const vmAuth = authorizeVmAccess(ctx.identity);
   if (!vmAuth.authorized) {
+    const blockedPayload = buildVmAccessRequiredPayload(vmAuth.reason);
     return {
       ok: false,
       result: failResult(
         ctx.identity,
         action,
-        'Unauthorized VM access blocked',
-        vmAuth.reason || 'Forbidden: VM access is restricted to authorized users.',
+        'Personal InstaBox API key required for VM access',
+        blockedPayload.error,
         'VM_FORBIDDEN',
         403,
         workspaceId,
+        blockedPayload,
       ),
     };
   }
@@ -187,19 +190,20 @@ function checkGate(
     };
   }
   const provider = ctx.provider || defaultInstaboxProvider;
-  const cfg = provider.getConfig(ctx.identity.uid);
+  const cfg = provider.getConfig(ctx.identity.uid, ctx.identity.email);
   if (!cfg.configured) {
+    const blockedPayload = buildVmAccessRequiredPayload(cfg.reason);
     return {
       ok: false,
       result: failResult(
         ctx.identity,
         action,
-        'INSTABOX_API_KEY not configured',
-        'INSTABOX_API_KEY is not configured. Add INSTABOX_API_KEY in Vercel Environment Variables or your personal key in MCP Hub → InstaBox Cloud VM.',
+        'Personal InstaBox API key required',
+        blockedPayload.error,
         'INSTABOX_NOT_CONFIGURED',
-        400,
+        403,
         workspaceId,
-        { configured: false },
+        { configured: false, ...blockedPayload },
       ),
     };
   }

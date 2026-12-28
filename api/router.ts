@@ -86,7 +86,7 @@ import { handleCortex4Route } from '../server/cortex4Routes.ts';
 import { handleSandboxRoute } from '../server/sandboxRoutes.ts';
 import { handleInstaboxRoute } from '../server/instaboxRoutes.ts';
 import { handleStudioRoute } from '../server/studioRoutes.ts';
-import { hydrateInstaboxSecretFromFirestore } from '../server/instaboxClient.ts';
+import { hydrateInstaboxSecretFromFirestore, registerInstaboxUserEmail } from '../server/instaboxClient.ts';
 import { runAiPlaygroundStream, validateAiProviderKey } from '../server/aiPlaygroundRoutes.ts';
 import { verifyPersonalBearerToken, verifyPkceAccessToken } from '../server/oauthHelpers.ts';
 import { handleUipcRoute } from '../server/uipcRoutes.ts';
@@ -1090,12 +1090,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           : {};
       const ownerUid =
         firebaseUser?.uid ?? (typeof body['owner_uid'] === 'string' ? body['owner_uid'] : null);
+      const ownerEmail = firebaseUser?.email ?? null;
+      registerInstaboxUserEmail(ownerUid, ownerEmail);
       if (!tool || !BROWSER_WORKER_TOOLS.has(tool)) {
         sendJson(res, 400, { ok: false, error: `Unknown browser tool "${tool}".` });
         return;
       }
       const outcome = await handleBrowserWorkerTool(tool, args, ownerUid, {
         skipRemoteRedirect: true,
+        ownerEmail,
       });
       sendJson(res, outcome.ok ? 200 : 502, outcome);
       return;
@@ -1530,6 +1533,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
           : bearerMeta?.ownerUid
             ? { uid: bearerMeta.ownerUid, email: bearerMeta.ownerEmail ?? null, name: null, emailVerified: true }
             : null);
+      registerInstaboxUserEmail(resolvedUser?.uid ?? null, resolvedUser?.email ?? null);
       const body = await readJsonBody(req);
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');

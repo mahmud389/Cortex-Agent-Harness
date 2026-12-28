@@ -83,6 +83,8 @@ type TranslationKey =
   | 'trackpad.rightClick'
   | 'trackpad.doubleClick'
   | 'trackpad.scroll'
+  | 'trackpad.drag'
+  | 'trackpad.dragging'
   | 'studio.explorer'
   | 'studio.terminal'
   | 'studio.openInVmIde'
@@ -162,11 +164,13 @@ const DICTIONARY: Record<CortexLang, Record<TranslationKey, string>> = {
     'trackpad.title': 'Virtual Trackpad',
     'trackpad.show': 'Trackpad',
     'trackpad.hide': 'Hide Pad',
-    'trackpad.hint': 'Drag to move · Tap to click · 2-finger drag to scroll',
+    'trackpad.hint': 'Drag to move · Tap to click · 2x tap & hold to drag · 2-finger scroll',
     'trackpad.leftClick': 'Left',
     'trackpad.rightClick': 'Right',
     'trackpad.doubleClick': 'Double',
     'trackpad.scroll': 'Scroll',
+    'trackpad.drag': 'Click & Move',
+    'trackpad.dragging': 'Holding Left Click',
     'studio.explorer': 'Explorer',
     'studio.terminal': 'Terminal',
     'studio.openInVmIde': 'Open in VM IDE',
@@ -245,11 +249,13 @@ const DICTIONARY: Record<CortexLang, Record<TranslationKey, string>> = {
     'trackpad.title': 'ভার্চুয়াল ট্র্যাকপ্যাড',
     'trackpad.show': 'ট্র্যাকপ্যাড',
     'trackpad.hide': 'লুকান',
-    'trackpad.hint': 'সরাতে ড্র্যাগ করুন · ক্লিক করতে ট্যাপ · দুই আঙুলে স্ক্রল',
+    'trackpad.hint': 'সরাতে ড্র্যাগ · ক্লিক করতে ট্যাপ · ডাবল-ট্যাপ ও ধরে ড্র্যাগ · ২ আঙুলে স্ক্রল',
     'trackpad.leftClick': 'লেফট',
     'trackpad.rightClick': 'রাইট',
     'trackpad.doubleClick': 'ডাবল',
     'trackpad.scroll': 'স্ক্রল',
+    'trackpad.drag': 'ক্লিক ও মুভ',
+    'trackpad.dragging': 'লেফট ক্লিক ধরে আছে',
     'studio.explorer': 'এক্সপ্লোরার',
     'studio.terminal': 'টার্মিনাল',
     'studio.openInVmIde': 'ভিএম IDE-তে খুলুন',
@@ -328,11 +334,13 @@ const DICTIONARY: Record<CortexLang, Record<TranslationKey, string>> = {
     'trackpad.title': 'Trackpad Virtual',
     'trackpad.show': 'Trackpad',
     'trackpad.hide': 'Ocultar',
-    'trackpad.hint': 'Arrastra para mover · Toca para clic · 2 dedos para scroll',
+    'trackpad.hint': 'Arrastra para mover · Toca clic · 2x toque y mantén para arrastrar · 2 dedos scroll',
     'trackpad.leftClick': 'Izq.',
     'trackpad.rightClick': 'Der.',
     'trackpad.doubleClick': 'Doble',
     'trackpad.scroll': 'Scroll',
+    'trackpad.drag': 'Clic y Mover',
+    'trackpad.dragging': 'Clic Izq. Sostenido',
     'studio.explorer': 'Explorador',
     'studio.terminal': 'Terminal',
     'studio.openInVmIde': 'Abrir en VM IDE',

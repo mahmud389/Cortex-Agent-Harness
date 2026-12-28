@@ -268,7 +268,9 @@ export async function handlePlatformTool(
 
   // ---- REMOTE CHROMIUM BROWSER INSPECTION ENGINE (25 tools) ----
   if (BROWSER_WORKER_TOOLS.has(toolName)) {
-    return handleBrowserWorkerTool(toolName, args, ctx.firebaseUid);
+    return handleBrowserWorkerTool(toolName, args, ctx.firebaseUid, {
+      ownerEmail: ctx.firebaseEmail ?? null,
+    });
   }
 
   // ---- PROJECT STUDIO ----

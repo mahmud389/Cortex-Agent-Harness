@@ -1,4 +1,5 @@
 import {
+  buildVmAccessRequiredPayload,
   captureInstaboxScreenshot,
   controlInstaboxDesktop,
   controlInstaboxLifecycle,
@@ -7,15 +8,20 @@ import {
   getInstaboxMachine,
   getInstaboxMetrics,
   getInstaboxProcesses,
+  getInstaboxTerminalJobStatus,
   hydrateInstaboxSecretFromFirestore,
   isValidMachineRef,
   listInstaboxMachines,
   listInstaboxPorts,
+  listInstaboxTerminalJobs,
   publishInstaboxPort,
   readInstaboxPath,
+  registerInstaboxUserEmail,
   resolveInstaboxConfig,
   runInstaboxBrowserAction,
   runInstaboxComputerAction,
+  startInstaboxTerminalJob,
+  stopInstaboxTerminalJob,
   writeInstaboxFile,
   type InstaboxComputerAction,
 } from './instaboxClient.ts';
@@ -48,15 +54,39 @@ const DESKTOP_ACTIONS = new Set(['status', 'install', 'start', 'stop']);
 const COMPUTER_ACTIONS = new Set([
   'click',
   'double_click',
+  'triple_click',
   'right_click',
   'move',
   'drag',
+  'click_and_move',
+  'mouse_down',
+  'mouse_up',
   'scroll',
   'type',
   'key',
   'open_url',
+  'wait',
 ]);
-const BROWSER_ACTIONS = new Set(['navigate', 'dom', 'screenshot', 'click', 'fill', 'eval']);
+const BROWSER_ACTIONS = new Set([
+  'navigate',
+  'search',
+  'dom',
+  'screenshot',
+  'frames',
+  'click',
+  'fill',
+  'type',
+  'press',
+  'key',
+  'scroll',
+  'hover',
+  'back',
+  'forward',
+  'reload',
+  'eval',
+  'tabs',
+  'close',
+]);
 
 function normalizeMachineParam(raw: string): { ok: boolean; ref?: string; error?: string } {
   const decoded = decodeURIComponent(raw).trim();
@@ -83,8 +113,53 @@ export async function handleInstaboxRoute(
       data: { ok: false, error: 'Sign in with Google before accessing VM controls.' },
     };
   }
+  registerInstaboxUserEmail(identity.uid, identity.email);
   await hydrateInstaboxSecretFromFirestore(identity.uid, req.firebaseIdToken ?? null);
   const vmAuth = authorizeVmAccess(identity);
+  const ownerUid = identity.uid;
+  const ownerEmail = identity.email;
+
+  // 1. Config readiness + live machines list (never leaks API key or owner VM to non-allowlisted accounts)
+  if (pathname === '/api/instabox/status' && method === 'GET') {
+    const cfg = resolveInstaboxConfig(ownerUid, ownerEmail);
+    if (!cfg.configured || !vmAuth.authorized) {
+      return {
+        handled: true,
+        status: 200,
+        data: {
+          ok: true,
+          configured: false,
+          source: 'none',
+          accessScope: vmAuth.accessScope,
+          blockedSharedVm: true,
+          requiresPersonalKey: true,
+          apiBase: cfg.apiBase,
+          defaultMachine: null,
+          machines: [],
+          notice: cfg.reason || vmAuth.reason,
+          envVars: [
+            { key: 'INSTABOX_API_KEY', required: true, configured: false },
+          ],
+        },
+      };
+    }
+    const listed = await listInstaboxMachines(ownerUid, ownerEmail);
+    return {
+      handled: true,
+      status: listed.ok ? 200 : 502,
+      data: {
+        ok: listed.ok,
+        configured: true,
+        source: cfg.source,
+        accessScope: vmAuth.accessScope,
+        apiBase: cfg.apiBase,
+        defaultMachine: cfg.defaultMachine,
+        machines: listed.machines,
+        ...(listed.error ? { error: listed.error } : {}),
+      },
+    };
+  }
+
   if (!vmAuth.authorized) {
     recordStudioAudit({
       uid: identity.uid,
@@ -96,7 +171,7 @@ export async function handleInstaboxRoute(
     return {
       handled: true,
       status: 403,
-      data: { ok: false, error: vmAuth.reason || 'Forbidden: VM access is restricted to authorized users.' },
+      data: buildVmAccessRequiredPayload(vmAuth.reason),
     };
   }
   const rl = checkStudioRateLimit(identity.uid, method === 'POST' ? 'heavy' : 'standard');
@@ -108,51 +183,10 @@ export async function handleInstaboxRoute(
     };
   }
 
-  const ownerUid = identity.uid;
-
   try {
-    // 1. Config readiness + live machines list (never leaks API key)
-    if (pathname === '/api/instabox/status' && method === 'GET') {
-      const cfg = resolveInstaboxConfig(ownerUid);
-      if (!cfg.configured) {
-        return {
-          handled: true,
-          status: 200,
-          data: {
-            ok: true,
-            configured: false,
-            source: cfg.source,
-            accessScope: vmAuth.accessScope,
-            apiBase: cfg.apiBase,
-            defaultMachine: cfg.defaultMachine,
-            machines: [],
-            envVars: [
-              { key: 'INSTABOX_API_KEY', required: true, configured: Boolean(process.env['INSTABOX_API_KEY']?.trim()) },
-              { key: 'INSTABOX_DEFAULT_MACHINE', required: false, configured: Boolean(cfg.defaultMachine) },
-              { key: 'INSTABOX_API_BASE', required: false, configured: Boolean(process.env['INSTABOX_API_BASE']?.trim()) },
-            ],
-          },
-        };
-      }
-      const listed = await listInstaboxMachines(ownerUid);
-      return {
-        handled: true,
-        status: listed.ok ? 200 : 502,
-        data: {
-          ok: listed.ok,
-          configured: true,
-          source: cfg.source,
-          accessScope: vmAuth.accessScope,
-          apiBase: cfg.apiBase,
-          defaultMachine: cfg.defaultMachine,
-          machines: listed.machines,
-          ...(listed.error ? { error: listed.error } : {}),
-        },
-      };
-    }
 
     if (pathname === '/api/instabox/machines' && method === 'GET') {
-      const listed = await listInstaboxMachines(ownerUid);
+      const listed = await listInstaboxMachines(ownerUid, ownerEmail);
       return {
         handled: true,
         status: listed.ok ? 200 : listed.status || 400,
@@ -178,7 +212,7 @@ export async function handleInstaboxRoute(
 
     // 2. Machine info
     if (!sub && method === 'GET') {
-      const res = await getInstaboxMachine(machineRef, ownerUid);
+      const res = await getInstaboxMachine(machineRef, ownerUid, ownerEmail);
       return {
         handled: true,
         status: res.ok ? 200 : res.status || 400,
@@ -200,6 +234,7 @@ export async function handleInstaboxRoute(
         machineRef,
         action as 'wake' | 'start' | 'stop' | 'suspend' | 'resume',
         ownerUid,
+        ownerEmail,
       );
       return {
         handled: true,
@@ -208,22 +243,143 @@ export async function handleInstaboxRoute(
       };
     }
 
-    // 4. Linux Terminal Exec
+    // 4. Linux Terminal Exec (sync or live tracked pipeline)
     if (sub === 'exec' && method === 'POST') {
       const cmd = typeof body['cmd'] === 'string' ? body['cmd'] : undefined;
+      const commands = Array.isArray(body['commands'])
+        ? body['commands'].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : undefined;
+      const nextCommands = Array.isArray(body['nextCommands'])
+        ? body['nextCommands'].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : undefined;
       const argv = Array.isArray(body['argv'])
         ? body['argv'].filter((v): v is string => typeof v === 'string')
         : undefined;
       const cwd = typeof body['cwd'] === 'string' ? body['cwd'] : undefined;
       const stdin = typeof body['stdin'] === 'string' ? body['stdin'] : undefined;
       const timeoutSeconds = typeof body['timeoutSeconds'] === 'number' ? body['timeoutSeconds'] : 60;
+      const useTracked = Boolean(body['background']) || (commands && commands.length > 0);
+
+      if (useTracked) {
+        const jobRes = await startInstaboxTerminalJob(
+          machineRef,
+          {
+            cmd,
+            commands,
+            nextCommands,
+            cwd,
+            waitMs: typeof body['waitMs'] === 'number' ? body['waitMs'] : undefined,
+            stopOnError: body['stopOnError'] !== false,
+          },
+          ownerUid,
+          ownerEmail,
+        );
+        return {
+          handled: true,
+          status: jobRes.ok ? 200 : 400,
+          data: jobRes,
+        };
+      }
+
+      const execStarted = Date.now();
       const res = await execInInstabox(
         { machineId: machineRef, cmd, argv, cwd, stdin, timeoutSeconds, autoWake: body['autoWake'] !== false },
         ownerUid,
+        ownerEmail,
       );
+      const durationMs = Math.max(1, Date.now() - execStarted);
+      const commandLabel = cmd || (argv ? argv.join(' ') : '');
+      const realStatus = res.timedOut ? 'timed_out' : res.exitCode === 0 ? 'completed' : 'failed';
       return {
         handled: true,
         status: res.status && res.status >= 400 ? res.status : 200,
+        data: {
+          ...res,
+          command: commandLabel,
+          cwd: cwd || '/data/home',
+          durationMs,
+          executionStatus: realStatus,
+          executedCommands: commandLabel
+            ? [
+                {
+                  index: 1,
+                  command: commandLabel,
+                  exitCode: res.exitCode,
+                  durationMs,
+                  status: realStatus,
+                },
+              ]
+            : [],
+          upcomingCommands: nextCommands || [],
+        },
+      };
+    }
+
+    // 4b. Live Tracked Terminal Jobs (start / status / list / stop)
+    if (sub === 'terminal/start' && method === 'POST') {
+      const cmd = typeof body['cmd'] === 'string' ? body['cmd'] : undefined;
+      const commands = Array.isArray(body['commands'])
+        ? body['commands'].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : undefined;
+      const nextCommands = Array.isArray(body['nextCommands'])
+        ? body['nextCommands'].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : undefined;
+      const res = await startInstaboxTerminalJob(
+        machineRef,
+        {
+          cmd,
+          commands,
+          nextCommands,
+          cwd: typeof body['cwd'] === 'string' ? body['cwd'] : undefined,
+          waitMs: typeof body['waitMs'] === 'number' ? body['waitMs'] : 1800,
+          stopOnError: body['stopOnError'] !== false,
+        },
+        ownerUid,
+        ownerEmail,
+      );
+      return {
+        handled: true,
+        status: res.ok ? 200 : 400,
+        data: res,
+      };
+    }
+
+    if (sub === 'terminal/jobs' && method === 'GET') {
+      const res = await listInstaboxTerminalJobs(machineRef, ownerUid, ownerEmail);
+      return {
+        handled: true,
+        status: res.ok ? 200 : 400,
+        data: res,
+      };
+    }
+
+    const termStopMatch = sub.match(/^terminal\/jobs\/([^/]+)\/stop$/);
+    if (termStopMatch && method === 'POST') {
+      const res = await stopInstaboxTerminalJob(machineRef, decodeURIComponent(termStopMatch[1]), ownerUid, ownerEmail);
+      return {
+        handled: true,
+        status: res.ok ? 200 : 400,
+        data: res,
+      };
+    }
+
+    const termJobMatch = sub.match(/^terminal\/jobs\/([^/]+)$/);
+    if (termJobMatch && method === 'GET') {
+      const stdoutOffset = Number(searchParams.get('stdoutOffset') || 0);
+      const stderrOffset = Number(searchParams.get('stderrOffset') || 0);
+      const res = await getInstaboxTerminalJobStatus(
+        machineRef,
+        {
+          jobId: decodeURIComponent(termJobMatch[1]),
+          stdoutOffset: Number.isFinite(stdoutOffset) ? stdoutOffset : 0,
+          stderrOffset: Number.isFinite(stderrOffset) ? stderrOffset : 0,
+        },
+        ownerUid,
+        ownerEmail,
+      );
+      return {
+        handled: true,
+        status: res.ok ? 200 : 400,
         data: res,
       };
     }
@@ -231,7 +387,7 @@ export async function handleInstaboxRoute(
     // 5. Files list/read & write
     if (sub === 'files' && method === 'GET') {
       const filePath = searchParams.get('path') || '/data/home';
-      const res = await readInstaboxPath(machineRef, filePath, ownerUid);
+      const res = await readInstaboxPath(machineRef, filePath, ownerUid, ownerEmail);
       return {
         handled: true,
         status: res.ok ? 200 : res.status || 400,
@@ -247,10 +403,17 @@ export async function handleInstaboxRoute(
       const rawContent = typeof body['content'] === 'string' ? body['content'] : '';
       const payload = isBase64 ? Buffer.from(rawContent, 'base64') : rawContent;
       const mode = typeof body['mode'] === 'string' ? body['mode'].trim() : undefined;
-      const res = await writeInstaboxFile(machineRef, filePath, payload, ownerUid, {
-        parents: body['parents'] !== false,
-        mode,
-      });
+      const res = await writeInstaboxFile(
+        machineRef,
+        filePath,
+        payload,
+        ownerUid,
+        {
+          parents: body['parents'] !== false,
+          mode,
+        },
+        ownerEmail,
+      );
       return {
         handled: true,
         status: res.ok ? 200 : res.status || 400,
@@ -280,6 +443,7 @@ export async function handleInstaboxRoute(
         rawAction as 'status' | 'install' | 'start' | 'stop',
         ownerUid,
         { width, height },
+        ownerEmail,
       );
       return {
         handled: true,
@@ -292,7 +456,11 @@ export async function handleInstaboxRoute(
     if (sub === 'desktop/stream' && method === 'POST') {
       const ttlSeconds = typeof body['ttlSeconds'] === 'number' ? body['ttlSeconds'] : 900;
       const viewOnly = Boolean(body['viewOnly']);
-      const res = await createInstaboxDesktopStream(machineRef, ownerUid, { ttlSeconds, viewOnly });
+      const res = await createInstaboxDesktopStream(machineRef, ownerUid, {
+        ttlSeconds,
+        viewOnly,
+        ownerEmail,
+      });
       return {
         handled: true,
         status: res.ok ? 200 : res.status || 400,
@@ -305,7 +473,7 @@ export async function handleInstaboxRoute(
     // 8. Computer Use: Screenshot
     if (sub === 'computer/screenshot' && method === 'POST') {
       const display = typeof body['display'] === 'string' ? body['display'] : undefined;
-      const res = await captureInstaboxScreenshot(machineRef, ownerUid, display);
+      const res = await captureInstaboxScreenshot(machineRef, ownerUid, display, ownerEmail);
       return {
         handled: true,
         status: res.ok ? 200 : 502,
@@ -322,7 +490,7 @@ export async function handleInstaboxRoute(
           status: 400,
           data: {
             ok: false,
-            error: 'Invalid computer action. Use click, double_click, right_click, move, drag, scroll, type, key, or open_url.',
+            error: 'Invalid computer action. Use click, double_click, triple_click, right_click, move, drag, click_and_move, mouse_down, mouse_up, scroll, type, key, open_url, or wait.',
           },
         };
       }
@@ -334,13 +502,16 @@ export async function handleInstaboxRoute(
         toY: typeof body['toY'] === 'number' ? body['toY'] : undefined,
         button:
           body['button'] === 'middle' || body['button'] === 'right' ? body['button'] : 'left',
+        steps: typeof body['steps'] === 'number' ? body['steps'] : undefined,
+        release: typeof body['release'] === 'boolean' ? body['release'] : undefined,
+        deltaX: typeof body['deltaX'] === 'number' ? body['deltaX'] : undefined,
         deltaY: typeof body['deltaY'] === 'number' ? body['deltaY'] : undefined,
         text: typeof body['text'] === 'string' ? body['text'] : undefined,
         key: typeof body['key'] === 'string' ? body['key'] : undefined,
         url: typeof body['url'] === 'string' ? body['url'] : undefined,
         display: typeof body['display'] === 'string' ? body['display'] : undefined,
       };
-      const res = await runInstaboxComputerAction(machineRef, actionInput, ownerUid);
+      const res = await runInstaboxComputerAction(machineRef, actionInput, ownerUid, ownerEmail);
       return {
         handled: true,
         status: res.ok ? 200 : 400,
@@ -348,7 +519,39 @@ export async function handleInstaboxRoute(
       };
     }
 
-    // 10. Browser Orchestration
+    // 10. Browser Search & Full Chromium CDP Orchestration
+    if (sub === 'browser/search' && method === 'POST') {
+      const query = typeof body['query'] === 'string' ? body['query'].trim() : '';
+      if (!query) {
+        return { handled: true, status: 400, data: { ok: false, error: '"query" is required.' } };
+      }
+      const engine =
+        body['engine'] === 'bing' || body['engine'] === 'google' || body['engine'] === 'duckduckgo'
+          ? body['engine']
+          : 'duckduckgo';
+      const res = await runInstaboxBrowserAction(
+        machineRef,
+        {
+          action: 'search',
+          session_id: typeof body['session_id'] === 'string' ? body['session_id'] : undefined,
+          query,
+          engine,
+          maxResults: typeof body['maxResults'] === 'number' ? body['maxResults'] : 10,
+          fullPage: Boolean(body['fullPage']),
+          captureEveryFrame: body['captureEveryFrame'] !== false,
+          width: typeof body['width'] === 'number' ? body['width'] : undefined,
+          height: typeof body['height'] === 'number' ? body['height'] : undefined,
+        },
+        ownerUid,
+        ownerEmail,
+      );
+      return {
+        handled: true,
+        status: res.ok ? 200 : 400,
+        data: res,
+      };
+    }
+
     if (sub === 'browser/action' && method === 'POST') {
       const action = typeof body['action'] === 'string' ? body['action'].trim().toLowerCase() : '';
       if (!BROWSER_ACTIONS.has(action)) {
@@ -357,20 +560,46 @@ export async function handleInstaboxRoute(
           status: 400,
           data: {
             ok: false,
-            error: 'Invalid browser action. Use navigate, dom, screenshot, click, fill, or eval.',
+            error: `Invalid browser action "${action}".`,
           },
         };
       }
       const res = await runInstaboxBrowserAction(
         machineRef,
         {
-          action: action as 'navigate' | 'dom' | 'screenshot' | 'click' | 'fill' | 'eval',
+          action: action as Parameters<typeof runInstaboxBrowserAction>[1]['action'],
+          session_id: typeof body['session_id'] === 'string' ? body['session_id'] : undefined,
           url: typeof body['url'] === 'string' ? body['url'] : undefined,
+          query: typeof body['query'] === 'string' ? body['query'] : undefined,
+          engine:
+            body['engine'] === 'bing' || body['engine'] === 'google' || body['engine'] === 'duckduckgo'
+              ? body['engine']
+              : undefined,
+          maxResults: typeof body['maxResults'] === 'number' ? body['maxResults'] : undefined,
           selector: typeof body['selector'] === 'string' ? body['selector'] : undefined,
+          text: typeof body['text'] === 'string' ? body['text'] : undefined,
           value: typeof body['value'] === 'string' ? body['value'] : undefined,
           script: typeof body['script'] === 'string' ? body['script'] : undefined,
+          key: typeof body['key'] === 'string' ? body['key'] : undefined,
+          x: typeof body['x'] === 'number' ? body['x'] : undefined,
+          y: typeof body['y'] === 'number' ? body['y'] : undefined,
+          deltaX: typeof body['deltaX'] === 'number' ? body['deltaX'] : undefined,
+          deltaY: typeof body['deltaY'] === 'number' ? body['deltaY'] : undefined,
+          pressEnter: Boolean(body['pressEnter']),
+          fullPage: Boolean(body['fullPage']),
+          width: typeof body['width'] === 'number' ? body['width'] : undefined,
+          height: typeof body['height'] === 'number' ? body['height'] : undefined,
+          captureEveryFrame: body['captureEveryFrame'] !== false,
+          framesCount: typeof body['framesCount'] === 'number' ? body['framesCount'] : undefined,
+          frameIntervalMs: typeof body['frameIntervalMs'] === 'number' ? body['frameIntervalMs'] : undefined,
+          scrollStepY: typeof body['scrollStepY'] === 'number' ? body['scrollStepY'] : undefined,
+          waitMs: typeof body['waitMs'] === 'number' ? body['waitMs'] : undefined,
+          steps: Array.isArray(body['steps'])
+            ? (body['steps'] as Parameters<typeof runInstaboxBrowserAction>[1]['steps'])
+            : undefined,
         },
         ownerUid,
+        ownerEmail,
       );
       return {
         handled: true,
@@ -382,7 +611,7 @@ export async function handleInstaboxRoute(
     // 11. Processes, Metrics & Ports
     if (sub === 'processes' && method === 'GET') {
       const all = searchParams.get('all') === '1' || searchParams.get('all') === 'true';
-      const res = await getInstaboxProcesses(machineRef, ownerUid, all);
+      const res = await getInstaboxProcesses(machineRef, ownerUid, all, ownerEmail);
       return {
         handled: true,
         status: res.ok ? 200 : res.status || 400,
@@ -390,7 +619,7 @@ export async function handleInstaboxRoute(
       };
     }
     if (sub === 'metrics' && method === 'GET') {
-      const res = await getInstaboxMetrics(machineRef, ownerUid);
+      const res = await getInstaboxMetrics(machineRef, ownerUid, ownerEmail);
       return {
         handled: true,
         status: res.ok ? 200 : res.status || 400,
@@ -398,7 +627,7 @@ export async function handleInstaboxRoute(
       };
     }
     if (sub === 'ports' && method === 'GET') {
-      const res = await listInstaboxPorts(machineRef, ownerUid);
+      const res = await listInstaboxPorts(machineRef, ownerUid, ownerEmail);
       return {
         handled: true,
         status: res.ok ? 200 : res.status || 400,
@@ -410,7 +639,7 @@ export async function handleInstaboxRoute(
       const name = typeof body['name'] === 'string' ? body['name'] : undefined;
       const access = body['access'] === 'private' ? 'private' : body['access'] === 'public' ? 'public' : undefined;
       const protocol = body['protocol'] === 'tcp' ? 'tcp' : body['protocol'] === 'http' ? 'http' : undefined;
-      const res = await publishInstaboxPort(machineRef, { port, name, access, protocol }, ownerUid);
+      const res = await publishInstaboxPort(machineRef, { port, name, access, protocol }, ownerUid, ownerEmail);
       return {
         handled: true,
         status: res.ok ? 200 : res.status || 400,

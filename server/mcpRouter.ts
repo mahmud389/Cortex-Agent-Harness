@@ -100,6 +100,7 @@ import {
 import { runProjectIntelligenceScan, runSecurityReport } from './cortex4Intel.ts';
 import {
   VM_EXPOSURE_CLIENT_NOTICE,
+  buildVmAccessRequiredPayload,
   captureInstaboxScreenshot,
   controlInstaboxDesktop,
   controlInstaboxLifecycle,
@@ -109,15 +110,20 @@ import {
   getInstaboxMachine,
   getInstaboxMetrics,
   getInstaboxProcesses,
+  getInstaboxTerminalJobStatus,
   hydrateInstaboxSecretFromFirestore,
   listInstaboxMachines,
   listInstaboxPorts,
+  listInstaboxTerminalJobs,
   publishInstaboxPort,
   readInstaboxPath,
+  registerInstaboxUserEmail,
   resolveInstaboxConfig,
   runInstaboxActionAndVerify,
   runInstaboxBrowserAction,
   runInstaboxComputerAction,
+  startInstaboxTerminalJob,
+  stopInstaboxTerminalJob,
   writeInstaboxFile,
   type InstaboxComputerAction,
 } from './instaboxClient.ts';
@@ -198,6 +204,11 @@ const KNOWN_ALIAS_TO_TOOL: Record<string, string> = {
   'instabox.computer_action': 'vm_computer_action',
   'instabox.act_and_verify': 'vm_computer_act_and_verify',
   'instabox.browser_action': 'vm_browser_action',
+  'instabox.browser_search': 'vm_browser_search',
+  'instabox.terminal_start': 'vm_terminal_start',
+  'instabox.terminal_status': 'vm_terminal_status',
+  'instabox.terminal_list': 'vm_terminal_list',
+  'instabox.terminal_stop': 'vm_terminal_stop',
   'instabox.processes': 'vm_list_processes',
   'instabox.metrics': 'vm_get_metrics',
   'instabox.ports': 'vm_manage_ports',
@@ -402,11 +413,14 @@ function getEnrichedExternalMcps(onlyPrimary = false, ctx: McpCallContext = { so
   const gh = resolveGithubStatus(ctx);
   const vc = resolveVercelStatus(ctx);
   const ownerUid = ctx.firebaseUser?.uid ?? null;
+  const ownerEmail = ctx.firebaseUser?.email ?? null;
+  registerInstaboxUserEmail(ownerUid, ownerEmail);
   const hasGoogleWorkspace = Boolean(ctx.googleAccessToken);
 
   const builtIn = EXTERNAL_MCPS.filter((m) => (onlyPrimary ? m.isPrimary : true)).map((m) => {
     let connectionStatus: 'connected' | 'requires_auth' | 'ready' = 'ready';
     let userSecretConfigured = false;
+    let extraMeta: Record<string, unknown> = {};
     if (m.id === 'github') {
       connectionStatus = gh.verified || gh.live_token_available ? 'connected' : 'requires_auth';
     } else if (m.id === 'vercel') {
@@ -417,10 +431,17 @@ function getEnrichedExternalMcps(onlyPrimary = false, ctx: McpCallContext = { so
       connectionStatus = hasGoogleWorkspace ? 'connected' : 'requires_auth';
     } else if (m.id === 'firebase') {
       connectionStatus = ownerUid ? 'connected' : 'requires_auth';
-    } else if (m.id === 'instabox' || m.id === 'cortex_studio') {
-      const ibxCfg = resolveInstaboxConfig(ownerUid);
+    } else if (m.id === 'instabox' || m.id === 'cortex_studio' || m.id === 'uipc_vm') {
+      const ibxCfg = resolveInstaboxConfig(ownerUid, ownerEmail);
       userSecretConfigured = ibxCfg.configured;
       connectionStatus = ibxCfg.configured ? 'connected' : 'requires_auth';
+      if (!ibxCfg.configured) {
+        extraMeta = {
+          requiresPersonalKey: true,
+          restrictedPrivateVm: ibxCfg.restrictedPrivateVm,
+          clientInstruction: ibxCfg.reason,
+        };
+      }
     } else if (m.authMode === 'bearer_token') {
       userSecretConfigured = Boolean(getCatalogProviderSecret(ownerUid, m.id));
       const envConfigured = Boolean(m.envVarKey && process.env[m.envVarKey]?.trim());
@@ -433,7 +454,10 @@ function getEnrichedExternalMcps(onlyPrimary = false, ctx: McpCallContext = { so
       ...m,
       status: connectionStatus,
       env_configured:
-        userSecretConfigured || (m.envVarKey ? Boolean(process.env[m.envVarKey]?.trim()) : true),
+        m.id === 'instabox' || m.id === 'cortex_studio' || m.id === 'uipc_vm'
+          ? userSecretConfigured
+          : userSecretConfigured || (m.envVarKey ? Boolean(process.env[m.envVarKey]?.trim()) : true),
+      ...extraMeta,
     };
   });
 
@@ -497,6 +521,16 @@ export async function executeMcpToolCall(
       hydrateGithubSecretFromFirestore(ctx.firebaseUser.uid, ctx.firebaseIdToken),
     ]);
   }
+  const vmOwnerUid = ctx.firebaseUser?.uid ?? null;
+  const vmOwnerEmail = ctx.firebaseUser?.email ?? null;
+  registerInstaboxUserEmail(vmOwnerUid, vmOwnerEmail);
+  const ensureVmAuthorized = () => {
+    const cfg = resolveInstaboxConfig(vmOwnerUid, vmOwnerEmail);
+    if (!cfg.configured) {
+      return buildVmAccessRequiredPayload(cfg.reason);
+    }
+    return null;
+  };
 
   switch (name) {
     case 'cortex4.get_architecture_overview': {
@@ -578,7 +612,12 @@ export async function executeMcpToolCall(
             vercel_client_id_verified: vc.verified,
             vercel_token_configured: vc.token_configured,
             google_workspace_connected: Boolean(ctx.googleAccessToken),
-            instabox_configured: resolveInstaboxConfig(ctx.firebaseUser?.uid ?? null).configured,
+            instabox_configured: resolveInstaboxConfig(vmOwnerUid, vmOwnerEmail).configured,
+            instabox_access_scope: resolveInstaboxConfig(vmOwnerUid, vmOwnerEmail).source === 'user_secret'
+              ? 'personal_byok'
+              : resolveInstaboxConfig(vmOwnerUid, vmOwnerEmail).configured
+                ? 'owner_shared'
+                : 'blocked_requires_byok',
           },
           env_configured_count: envReadiness.filter((e) => e.configured).length,
           env_total_count: envReadiness.length,
@@ -2621,7 +2660,7 @@ export async function executeMcpToolCall(
     case 'cortex.sandbox_capabilities':
     case 'sandbox_capabilities': {
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const caps = useVm
         ? await vmGetSandboxCapabilities(ownerUid, Boolean(args['refresh']))
         : getSandboxCapabilities(Boolean(args['refresh']));
@@ -2638,7 +2677,7 @@ export async function executeMcpToolCall(
     case 'cortex.sandbox_run_python':
     case 'sandbox_run_python': {
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
@@ -2677,7 +2716,7 @@ export async function executeMcpToolCall(
     case 'cortex.sandbox_run_node':
     case 'sandbox_run_node': {
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
@@ -2715,7 +2754,7 @@ export async function executeMcpToolCall(
 
     case 'run_sandbox_terminal': {
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
@@ -2811,7 +2850,7 @@ export async function executeMcpToolCall(
         return finish(false, { ok: false, error: '"command" is required.' }, 'Missing sandbox command');
       }
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
@@ -2837,7 +2876,7 @@ export async function executeMcpToolCall(
         return finish(false, { ok: false, error: '"path" is required.' }, 'Missing sandbox file path');
       }
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
@@ -2867,7 +2906,7 @@ export async function executeMcpToolCall(
     case 'cortex.sandbox_list_files':
     case 'sandbox_list_files': {
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
@@ -2888,7 +2927,7 @@ export async function executeMcpToolCall(
         return finish(false, { ok: false, error: 'Both "session_id" and "path" are required.' }, 'Missing params');
       }
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       try {
         const data = useVm
           ? await vmReadSandboxFile(ownerUid, sessionId, filePath, { asBase64: Boolean(args['as_base64']) })
@@ -2915,7 +2954,7 @@ export async function executeMcpToolCall(
         return finish(false, { ok: false, error: 'Both "session_id" and "path" are required.' }, 'Missing params');
       }
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       try {
         const opts = {
           extractFrame: Boolean(args['extract_frame']),
@@ -2967,7 +3006,7 @@ export async function executeMcpToolCall(
         return finish(false, { ok: false, error: `Project "${projectId}" not found or expired.` }, 'Project not found');
       }
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const sessionId =
         typeof args['session_id'] === 'string' && args['session_id'].trim()
           ? args['session_id'].trim()
@@ -2995,7 +3034,7 @@ export async function executeMcpToolCall(
         return finish(false, { ok: false, error: '"session_id" is required.' }, 'Missing session_id');
       }
       const ownerUid = ctx.firebaseUser?.uid ?? null;
-      const useVm = isVmSandboxAvailable(ownerUid);
+      const useVm = isVmSandboxAvailable(ownerUid, vmOwnerEmail);
       const collected = useVm
         ? await vmCollectSandboxFilesForProject(ownerUid, sessionId)
         : collectSandboxFilesForProject(sessionId);
@@ -3231,7 +3270,7 @@ export async function executeMcpToolCall(
         typeof dispatched.data['status'] === 'string'
           ? dispatched.data['status']
           : dispatched.ok
-            ? 'executed'
+            ? 'completed'
             : 'error';
       return finish(
         dispatched.ok,
@@ -3243,13 +3282,13 @@ export async function executeMcpToolCall(
           tool: toolName,
           resolved_tool: resolvedTool,
           firebase_uid: ctx.firebaseUser?.uid ?? null,
-          dispatch_status: dispatched.ok ? 'executed' : 'error',
+          dispatch_status: dispatched.ok ? 'dispatched' : 'error',
           ...dispatched.data,
           status: downstreamStatus,
           result: dispatched.data,
         },
         dispatched.ok
-          ? `Executed ${mcp.id} → ${resolvedTool} through /api/mcp`
+          ? `Dispatched ${mcp.id} → ${resolvedTool} through /api/mcp`
           : `Failed ${mcp.id} → ${resolvedTool} through /api/mcp`,
         dispatched.ok ? 'ok' : 'warning',
       );
@@ -3326,9 +3365,11 @@ export async function executeMcpToolCall(
       );
     }
 
-    // ---- InstaBox Cloud VM & Computer Use Tools ----
+    // ---- InstaBox Cloud VM & Computer Use Tools (Strictly gated by owner allowlist or personal InstaBox API key) ----
     case 'vm_list_machines': {
-      const res = await listInstaboxMachines(ctx.firebaseUser?.uid ?? null);
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
+      const res = await listInstaboxMachines(vmOwnerUid, vmOwnerEmail);
       return finish(
         res.ok,
         res as unknown as Record<string, unknown>,
@@ -3337,8 +3378,10 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_get_status': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
-      const res = await getInstaboxMachine(machineId, ctx.firebaseUser?.uid ?? null);
+      const res = await getInstaboxMachine(machineId, vmOwnerUid, vmOwnerEmail);
       return finish(
         res.ok,
         (res.ok ? { ok: true, machine: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
@@ -3347,6 +3390,8 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_lifecycle': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const rawAction = typeof args['action'] === 'string' ? args['action'].trim().toLowerCase() : '';
       if (!['wake', 'start', 'stop', 'suspend', 'resume'].includes(rawAction)) {
@@ -3355,7 +3400,8 @@ export async function executeMcpToolCall(
       const res = await controlInstaboxLifecycle(
         machineId,
         rawAction as 'wake' | 'start' | 'stop' | 'suspend' | 'resume',
-        ctx.firebaseUser?.uid ?? null,
+        vmOwnerUid,
+        vmOwnerEmail,
       );
       return finish(
         res.ok,
@@ -3365,53 +3411,217 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_exec': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const cmd = typeof args['cmd'] === 'string' ? args['cmd'] : undefined;
+      const commands = Array.isArray(args['commands'])
+        ? args['commands'].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : undefined;
+      const nextCommands = Array.isArray(args['nextCommands'])
+        ? args['nextCommands'].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : undefined;
+      const useTracked = Boolean(args['background']) || (commands && commands.length > 0);
+
+      if (useTracked) {
+        const jobRes = (await startInstaboxTerminalJob(
+          machineId,
+          {
+            cmd,
+            commands,
+            nextCommands,
+            cwd: typeof args['cwd'] === 'string' ? args['cwd'] : undefined,
+            waitMs: typeof args['waitMs'] === 'number' ? args['waitMs'] : 1800,
+            stopOnError: args['stopOnError'] !== false,
+          },
+          vmOwnerUid,
+          vmOwnerEmail,
+        )) as Record<string, unknown>;
+        if (jobRes['ok']) {
+          const curCmd = typeof jobRes['currentCommand'] === 'string' ? jobRes['currentCommand'] : cmd || commands?.[0] || 'command';
+          recordUipcEvent(
+            {
+              action: 'shell_exec',
+              source: 'vm_exec',
+              summary: `[${String(jobRes['status'] || 'running')}] ${curCmd.slice(0, 80)}`,
+              status: jobRes['status'] === 'failed' ? 'warning' : 'ok',
+            },
+            { machineId: (jobRes['machineId'] as string) || machineId, ownerUid: vmOwnerUid },
+          );
+        }
+        return finish(
+          Boolean(jobRes['ok']),
+          {
+            ...jobRes,
+            restricted: false,
+            standaloneMode: true,
+            clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+          },
+          `vm_exec job ${String(jobRes['jobId'] || '')} (${String(jobRes['status'] || 'unknown')})`,
+          jobRes['ok'] ? 'ok' : 'warning',
+        );
+      }
+
+      const execStarted = Date.now();
+      const argv = Array.isArray(args['argv']) ? args['argv'].filter((v): v is string => typeof v === 'string') : undefined;
       const res = await execInInstabox(
         {
           machineId,
-          cmd: typeof args['cmd'] === 'string' ? args['cmd'] : undefined,
-          argv: Array.isArray(args['argv']) ? args['argv'].filter((v): v is string => typeof v === 'string') : undefined,
+          cmd,
+          argv,
           cwd: typeof args['cwd'] === 'string' ? args['cwd'] : undefined,
           stdin: typeof args['stdin'] === 'string' ? args['stdin'] : undefined,
           timeoutSeconds: typeof args['timeoutSeconds'] === 'number' ? args['timeoutSeconds'] : 60,
           autoWake: args['autoWake'] !== false,
         },
-        ctx.firebaseUser?.uid ?? null,
+        vmOwnerUid,
+        vmOwnerEmail,
       );
+      const durationMs = Math.max(1, Date.now() - execStarted);
+      const commandLabel = cmd || (argv ? argv.join(' ') : '');
+      const executionStatus = res.timedOut ? 'timed_out' : res.exitCode === 0 ? 'completed' : 'failed';
       if (res.ok) {
-        const cmdPreview =
-          typeof args['cmd'] === 'string'
-            ? args['cmd'].trim().slice(0, 90)
-            : Array.isArray(args['argv'])
-              ? args['argv'].join(' ').slice(0, 90)
-              : 'command';
         recordUipcEvent(
           {
             action: 'shell_exec',
             source: 'vm_exec',
-            summary: `Ran: ${cmdPreview} (exit ${res.exitCode})`,
+            summary: `Ran: ${commandLabel.trim().slice(0, 80)} (exit ${res.exitCode}, ${durationMs}ms)`,
             status: res.exitCode === 0 ? 'ok' : 'warning',
           },
-          { machineId: res.machineId || machineId, ownerUid: ctx.firebaseUser?.uid ?? null },
+          { machineId: res.machineId || machineId, ownerUid: vmOwnerUid },
         );
       }
       return finish(
         res.ok,
         {
           ...(res as unknown as Record<string, unknown>),
+          command: commandLabel,
+          cwd: typeof args['cwd'] === 'string' ? args['cwd'] : '/data/home',
+          durationMs,
+          executionStatus,
+          executedCommands: commandLabel
+            ? [{ index: 1, command: commandLabel, exitCode: res.exitCode, durationMs, status: executionStatus }]
+            : [],
+          upcomingCommands: nextCommands || [],
           restricted: false,
+          standaloneMode: true,
           clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
         },
-        res.ok ? `vm_exec exited ${res.exitCode}` : `vm_exec failed: ${res.error || `exit ${res.exitCode}`}`,
+        res.ok
+          ? `vm_exec(${commandLabel.slice(0, 48)}) exited ${res.exitCode} in ${durationMs}ms (${res.stdout.length}B stdout)`
+          : `vm_exec failed: ${res.error || `exit ${res.exitCode}`}`,
         res.ok ? 'ok' : 'warning',
+      );
+    }
+
+    case 'vm_terminal_start': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const commands = Array.isArray(args['commands'])
+        ? args['commands'].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : undefined;
+      const nextCommands = Array.isArray(args['nextCommands'])
+        ? args['nextCommands'].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : undefined;
+      const res = (await startInstaboxTerminalJob(
+        machineId,
+        {
+          cmd: typeof args['cmd'] === 'string' ? args['cmd'] : undefined,
+          commands,
+          nextCommands,
+          cwd: typeof args['cwd'] === 'string' ? args['cwd'] : undefined,
+          waitMs: typeof args['waitMs'] === 'number' ? args['waitMs'] : 1800,
+          stopOnError: args['stopOnError'] !== false,
+        },
+        vmOwnerUid,
+        vmOwnerEmail,
+      )) as Record<string, unknown>;
+      if (res['ok']) {
+        recordUipcEvent(
+          {
+            action: 'terminal_start',
+            source: 'vm_exec',
+            summary: `Terminal [${String(res['status'])}] ${String(res['currentCommand'] || args['cmd'] || 'pipeline').slice(0, 80)}`,
+            status: res['status'] === 'failed' ? 'warning' : 'ok',
+          },
+          { machineId: (res['machineId'] as string) || machineId, ownerUid: vmOwnerUid },
+        );
+      }
+      return finish(
+        Boolean(res['ok']),
+        { ...res, standaloneMode: true },
+        res['ok']
+          ? `Terminal job ${String(res['jobId'])} (${String(res['status'])}, pid=${String(res['pid'] ?? '?')})`
+          : `vm_terminal_start failed: ${String(res['error'] || 'error')}`,
+        res['ok'] ? 'ok' : 'warning',
+      );
+    }
+
+    case 'vm_terminal_status': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const jobId = typeof args['jobId'] === 'string' ? args['jobId'].trim() : '';
+      if (!jobId) {
+        return finish(false, { ok: false, error: '"jobId" is required.' }, 'vm_terminal_status missing jobId');
+      }
+      const res = (await getInstaboxTerminalJobStatus(
+        machineId,
+        {
+          jobId,
+          stdoutOffset: typeof args['stdoutOffset'] === 'number' ? args['stdoutOffset'] : 0,
+          stderrOffset: typeof args['stderrOffset'] === 'number' ? args['stderrOffset'] : 0,
+          maxDeltaBytes: typeof args['maxDeltaBytes'] === 'number' ? args['maxDeltaBytes'] : 32768,
+        },
+        vmOwnerUid,
+        vmOwnerEmail,
+      )) as Record<string, unknown>;
+      return finish(
+        Boolean(res['ok']),
+        res,
+        res['ok']
+          ? `Terminal ${jobId}: ${String(res['status'])} (alive=${Boolean(res['alive'])})`
+          : `vm_terminal_status failed: ${String(res['error'] || 'error')}`,
+      );
+    }
+
+    case 'vm_terminal_list': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const res = (await listInstaboxTerminalJobs(machineId, vmOwnerUid, vmOwnerEmail)) as Record<string, unknown>;
+      const count = Array.isArray(res['jobs']) ? res['jobs'].length : 0;
+      return finish(
+        Boolean(res['ok']),
+        res,
+        res['ok'] ? `Listed ${count} tracked VM terminal job(s)` : `vm_terminal_list failed: ${String(res['error'] || 'error')}`,
+      );
+    }
+
+    case 'vm_terminal_stop': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const jobId = typeof args['jobId'] === 'string' ? args['jobId'].trim() : '';
+      if (!jobId) {
+        return finish(false, { ok: false, error: '"jobId" is required.' }, 'vm_terminal_stop missing jobId');
+      }
+      const res = (await stopInstaboxTerminalJob(machineId, jobId, vmOwnerUid, vmOwnerEmail)) as Record<string, unknown>;
+      return finish(
+        Boolean(res['ok']),
+        res,
+        res['ok'] ? `Stopped VM terminal job ${jobId}` : `vm_terminal_stop failed: ${String(res['error'] || 'error')}`,
       );
     }
 
     case 'vm_list_files':
     case 'vm_read_file': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const filePath = typeof args['path'] === 'string' && args['path'].trim() ? args['path'].trim() : '/data/home';
-      const res = await readInstaboxPath(machineId, filePath, ctx.firebaseUser?.uid ?? null);
+      const res = await readInstaboxPath(machineId, filePath, vmOwnerUid, vmOwnerEmail);
       return finish(
         res.ok,
         (res.ok ? { ok: true, machineId: res.machineId, path: filePath, entry: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
@@ -3420,6 +3630,8 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_write_file': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const filePath = typeof args['path'] === 'string' ? args['path'].trim() : '';
       const rawContent = typeof args['content'] === 'string' ? args['content'] : '';
@@ -3428,7 +3640,7 @@ export async function executeMcpToolCall(
       if (!filePath) {
         return finish(false, { ok: false, error: '"path" is required.' }, 'vm_write_file missing path');
       }
-      const res = await writeInstaboxFile(machineId, filePath, payload, ctx.firebaseUser?.uid ?? null, { parents: true, mode });
+      const res = await writeInstaboxFile(machineId, filePath, payload, vmOwnerUid, { parents: true, mode }, vmOwnerEmail);
       return finish(
         res.ok,
         (res.ok ? { ok: true, machineId: res.machineId, path: filePath, result: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
@@ -3437,6 +3649,8 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_desktop_control': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const action = typeof args['action'] === 'string' ? args['action'].trim().toLowerCase() : 'status';
       if (!['status', 'install', 'start', 'stop'].includes(action)) {
@@ -3445,11 +3659,12 @@ export async function executeMcpToolCall(
       const res = await controlInstaboxDesktop(
         machineId,
         action as 'status' | 'install' | 'start' | 'stop',
-        ctx.firebaseUser?.uid ?? null,
+        vmOwnerUid,
         {
           width: typeof args['width'] === 'number' ? args['width'] : undefined,
           height: typeof args['height'] === 'number' ? args['height'] : undefined,
         },
+        vmOwnerEmail,
       );
       return finish(
         res.ok,
@@ -3461,10 +3676,13 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_desktop_stream': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
-      const res = await createInstaboxDesktopStream(machineId, ctx.firebaseUser?.uid ?? null, {
+      const res = await createInstaboxDesktopStream(machineId, vmOwnerUid, {
         ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 3600,
         viewOnly: Boolean(args['viewOnly']),
+        ownerEmail: vmOwnerEmail,
       });
       return finish(
         res.ok,
@@ -3476,8 +3694,10 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_expose_direct': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
-      const res = await exposeInstaboxDirectVm(machineId, ctx.firebaseUser?.uid ?? null, {
+      const res = await exposeInstaboxDirectVm(machineId, vmOwnerUid, {
         waitSeconds: typeof args['waitSeconds'] === 'number' ? args['waitSeconds'] : 6,
         width: typeof args['width'] === 'number' ? args['width'] : 1280,
         height: typeof args['height'] === 'number' ? args['height'] : 800,
@@ -3485,6 +3705,7 @@ export async function executeMcpToolCall(
         autoStartDesktop: args['autoStartDesktop'] !== false,
         viewOnly: Boolean(args['viewOnly']),
         ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 3600,
+        ownerEmail: vmOwnerEmail,
       });
       if (res.ok) {
         const exposed = res as {
@@ -3506,7 +3727,7 @@ export async function executeMcpToolCall(
           },
           {
             machineId: exposed.machineId || machineId,
-            ownerUid: ctx.firebaseUser?.uid ?? null,
+            ownerUid: vmOwnerUid,
             screenshotBase64: exposed.base64 ?? null,
           },
         );
@@ -3521,9 +3742,11 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_screenshot': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const display = typeof args['display'] === 'string' ? args['display'] : undefined;
-      const res = await captureInstaboxScreenshot(machineId, ctx.firebaseUser?.uid ?? null, display);
+      const res = await captureInstaboxScreenshot(machineId, vmOwnerUid, display, vmOwnerEmail);
       if (res.ok) {
         recordUipcEvent(
           {
@@ -3535,7 +3758,7 @@ export async function executeMcpToolCall(
           },
           {
             machineId: res.machineId || machineId,
-            ownerUid: ctx.firebaseUser?.uid ?? null,
+            ownerUid: vmOwnerUid,
             screenshotBase64: res.base64 ?? null,
           },
         );
@@ -3552,6 +3775,8 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_computer_action': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const actionInput: InstaboxComputerAction = {
         action: String(args['action'] || '') as InstaboxComputerAction['action'],
@@ -3560,6 +3785,8 @@ export async function executeMcpToolCall(
         toX: typeof args['toX'] === 'number' ? args['toX'] : undefined,
         toY: typeof args['toY'] === 'number' ? args['toY'] : undefined,
         button: args['button'] === 'middle' || args['button'] === 'right' ? args['button'] : 'left',
+        steps: typeof args['steps'] === 'number' ? args['steps'] : undefined,
+        release: typeof args['release'] === 'boolean' ? args['release'] : undefined,
         deltaX: typeof args['deltaX'] === 'number' ? args['deltaX'] : undefined,
         deltaY: typeof args['deltaY'] === 'number' ? args['deltaY'] : undefined,
         text: typeof args['text'] === 'string' ? args['text'] : undefined,
@@ -3567,7 +3794,7 @@ export async function executeMcpToolCall(
         url: typeof args['url'] === 'string' ? args['url'] : undefined,
         display: typeof args['display'] === 'string' ? args['display'] : undefined,
       };
-      const res = await runInstaboxComputerAction(machineId, actionInput, ctx.firebaseUser?.uid ?? null);
+      const res = await runInstaboxComputerAction(machineId, actionInput, vmOwnerUid, vmOwnerEmail);
       if (res.ok) {
         const desc =
           actionInput.action === 'type'
@@ -3578,7 +3805,9 @@ export async function executeMcpToolCall(
                 ? `Opened ${actionInput.url}`
                 : actionInput.action === 'scroll'
                   ? `Scrolled (${actionInput.deltaX ?? 0}, ${actionInput.deltaY ?? 3}) at (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`
-                  : `${actionInput.action} at (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`;
+                  : actionInput.action === 'drag' || actionInput.action === 'click_and_move'
+                    ? `${actionInput.action} (${actionInput.x ?? 0}, ${actionInput.y ?? 0}) → (${actionInput.toX ?? actionInput.x ?? 0}, ${actionInput.toY ?? actionInput.y ?? 0})`
+                    : `${actionInput.action} at (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`;
         recordUipcEvent(
           {
             action: actionInput.action,
@@ -3596,7 +3825,7 @@ export async function executeMcpToolCall(
             key: actionInput.key,
             url: actionInput.url,
           },
-          { machineId: res.machineId || machineId, ownerUid: ctx.firebaseUser?.uid ?? null },
+          { machineId: res.machineId || machineId, ownerUid: vmOwnerUid },
         );
       }
       return finish(
@@ -3611,6 +3840,8 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_computer_act_and_verify': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const actionInput: InstaboxComputerAction = {
         action: String(args['action'] || '') as InstaboxComputerAction['action'],
@@ -3619,6 +3850,8 @@ export async function executeMcpToolCall(
         toX: typeof args['toX'] === 'number' ? args['toX'] : undefined,
         toY: typeof args['toY'] === 'number' ? args['toY'] : undefined,
         button: args['button'] === 'middle' || args['button'] === 'right' ? args['button'] : 'left',
+        steps: typeof args['steps'] === 'number' ? args['steps'] : undefined,
+        release: typeof args['release'] === 'boolean' ? args['release'] : undefined,
         deltaX: typeof args['deltaX'] === 'number' ? args['deltaX'] : undefined,
         deltaY: typeof args['deltaY'] === 'number' ? args['deltaY'] : undefined,
         text: typeof args['text'] === 'string' ? args['text'] : undefined,
@@ -3626,9 +3859,10 @@ export async function executeMcpToolCall(
         url: typeof args['url'] === 'string' ? args['url'] : undefined,
         display: typeof args['display'] === 'string' ? args['display'] : undefined,
       };
-      const res = await runInstaboxActionAndVerify(machineId, actionInput, ctx.firebaseUser?.uid ?? null, {
+      const res = await runInstaboxActionAndVerify(machineId, actionInput, vmOwnerUid, {
         settleMs: typeof args['settleMs'] === 'number' ? args['settleMs'] : 800,
         verify: args['verify'] !== false,
+        ownerEmail: vmOwnerEmail,
       });
       if (res.ok) {
         const verified = res as {
@@ -3653,7 +3887,9 @@ export async function executeMcpToolCall(
                 ? `Opened ${actionInput.url}`
                 : actionInput.action === 'scroll'
                   ? `Scroll (${actionInput.deltaX ?? 0}, ${actionInput.deltaY ?? 3}) at (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`
-                  : `${actionInput.action} (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`;
+                  : actionInput.action === 'drag' || actionInput.action === 'click_and_move'
+                    ? `${actionInput.action} (${actionInput.x ?? 0}, ${actionInput.y ?? 0}) → (${actionInput.toX ?? actionInput.x ?? 0}, ${actionInput.toY ?? actionInput.y ?? 0})`
+                    : `${actionInput.action} (${actionInput.x ?? 0}, ${actionInput.y ?? 0})`;
         recordUipcEvent(
           {
             action: actionInput.action,
@@ -3681,7 +3917,7 @@ export async function executeMcpToolCall(
           },
           {
             machineId: verified.machineId || machineId,
-            ownerUid: ctx.firebaseUser?.uid ?? null,
+            ownerUid: vmOwnerUid,
             screenshotBase64: verified.base64 ?? null,
           },
         );
@@ -3701,7 +3937,6 @@ export async function executeMcpToolCall(
           ? args['action'].trim().toLowerCase()
           : 'start';
       const base = (ctx.baseUrl || getAppUrl()).replace(/\/+$/, '');
-      const ownerUid = ctx.firebaseUser?.uid ?? null;
       const sessionId = typeof args['sessionId'] === 'string' ? args['sessionId'].trim() : '';
 
       if (sub === 'instructions') {
@@ -3717,8 +3952,11 @@ export async function executeMcpToolCall(
         );
       }
 
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
+
       if (sub === 'list') {
-        const list = listUipcSessions(ownerUid).map((s) => {
+        const list = listUipcSessions(vmOwnerUid).map((s) => {
           const links = buildUipcLinks(base, s);
           return { ...serializeUipcSessionPublic(s, Math.max(0, s.nextSeq - 10)), embedUrl: links.embedUrl };
         });
@@ -3742,7 +3980,7 @@ export async function executeMcpToolCall(
       }
 
       if (sub === 'status' || sub === 'get') {
-        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(ownerUid)[0] ?? null;
+        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(vmOwnerUid)[0] ?? null;
         if (!target) {
           return finish(false, { ok: false, error: 'No active UIPC VM session found. Call uipc_vm with action="start" first.' }, 'uipc_vm status not found');
         }
@@ -3761,7 +3999,7 @@ export async function executeMcpToolCall(
       }
 
       if (sub === 'announce' || sub === 'push_event') {
-        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(ownerUid)[0] ?? null;
+        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(vmOwnerUid)[0] ?? null;
         if (!target) {
           return finish(false, { ok: false, error: 'No active UIPC VM session found. Call uipc_vm with action="start" first.' }, 'uipc_vm announce not found');
         }
@@ -3792,13 +4030,14 @@ export async function executeMcpToolCall(
       }
 
       if (sub === 'screenshot') {
-        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(ownerUid)[0] ?? null;
+        const target = sessionId ? getUipcSession(sessionId).session : listUipcSessions(vmOwnerUid)[0] ?? null;
         const machineRef =
           (typeof args['machineId'] === 'string' && args['machineId']) || target?.machineId || undefined;
         const shot = await captureInstaboxScreenshot(
           machineRef,
-          ownerUid,
+          vmOwnerUid,
           typeof args['display'] === 'string' ? args['display'] : target?.display,
+          vmOwnerEmail,
         );
         if (shot.ok && target) {
           recordUipcEvent(
@@ -3825,7 +4064,7 @@ export async function executeMcpToolCall(
 
       // Default: start / create / open a live embeddable UIPC VM presentation session
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
-      const exposed = await exposeInstaboxDirectVm(machineId, ownerUid, {
+      const exposed = await exposeInstaboxDirectVm(machineId, vmOwnerUid, {
         waitSeconds: typeof args['waitSeconds'] === 'number' ? args['waitSeconds'] : 6,
         width: typeof args['width'] === 'number' ? args['width'] : 1280,
         height: typeof args['height'] === 'number' ? args['height'] : 800,
@@ -3833,6 +4072,7 @@ export async function executeMcpToolCall(
         autoStartDesktop: args['autoStartDesktop'] !== false,
         viewOnly: Boolean(args['viewOnly']),
         ttlSeconds: typeof args['ttlSeconds'] === 'number' ? args['ttlSeconds'] : 3600,
+        ownerEmail: vmOwnerEmail,
       });
 
       if (!exposed.ok) {
@@ -3862,7 +4102,8 @@ export async function executeMcpToolCall(
 
       const session = createUipcSession({
         machineId: expData.machineId,
-        ownerUid,
+        ownerUid: vmOwnerUid,
+        ownerEmail: vmOwnerEmail,
         title: typeof args['title'] === 'string' ? args['title'] : 'Live AI Virtual Machine',
         display: expData.display || ':1',
         viewOnly: Boolean(args['viewOnly']),
@@ -3914,42 +4155,131 @@ export async function executeMcpToolCall(
       );
     }
 
-    case 'vm_browser_action': {
+    case 'vm_browser_search': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
-      const action = String(args['action'] || '').trim().toLowerCase() as 'navigate' | 'dom' | 'screenshot' | 'click' | 'fill' | 'eval';
-      const res = await runInstaboxBrowserAction(
+      const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
+      if (!query) {
+        return finish(false, { ok: false, error: '"query" is required.' }, 'vm_browser_search missing query');
+      }
+      const engine =
+        args['engine'] === 'bing' || args['engine'] === 'google' || args['engine'] === 'duckduckgo'
+          ? args['engine']
+          : 'duckduckgo';
+      const res = (await runInstaboxBrowserAction(
+        machineId,
+        {
+          action: 'search',
+          session_id: typeof args['session_id'] === 'string' ? args['session_id'] : undefined,
+          query,
+          engine,
+          maxResults: typeof args['maxResults'] === 'number' ? args['maxResults'] : 10,
+          fullPage: Boolean(args['fullPage']),
+          captureEveryFrame: args['captureEveryFrame'] !== false,
+          width: typeof args['width'] === 'number' ? args['width'] : undefined,
+          height: typeof args['height'] === 'number' ? args['height'] : undefined,
+        },
+        vmOwnerUid,
+        vmOwnerEmail,
+      )) as Record<string, unknown>;
+      if (res['ok']) {
+        recordUipcEvent(
+          {
+            action: 'browser_search',
+            source: 'vm_browser',
+            summary: `Searched VM Chromium (${engine}): "${query.slice(0, 70)}"`,
+            status: 'ok',
+            url: typeof res['url'] === 'string' ? res['url'] : undefined,
+          },
+          {
+            machineId: (typeof res['machineId'] === 'string' ? res['machineId'] : undefined) || machineId,
+            ownerUid: vmOwnerUid,
+            screenshotBase64: typeof res['base64'] === 'string' ? res['base64'] : null,
+          },
+        );
+      }
+      return finish(
+        Boolean(res['ok']),
+        res,
+        res['ok']
+          ? `vm_browser_search("${query.slice(0, 40)}") → ${Array.isArray(res['results']) ? res['results'].length : 0} results`
+          : `vm_browser_search failed: ${String(res['error'] || 'error')}`,
+      );
+    }
+
+    case 'vm_browser_action': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
+      const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
+      const action = String(args['action'] || '').trim().toLowerCase() as Parameters<typeof runInstaboxBrowserAction>[1]['action'];
+      const res = (await runInstaboxBrowserAction(
         machineId,
         {
           action,
+          session_id: typeof args['session_id'] === 'string' ? args['session_id'] : undefined,
           url: typeof args['url'] === 'string' ? args['url'] : undefined,
+          query: typeof args['query'] === 'string' ? args['query'] : undefined,
+          engine:
+            args['engine'] === 'bing' || args['engine'] === 'google' || args['engine'] === 'duckduckgo'
+              ? args['engine']
+              : undefined,
+          maxResults: typeof args['maxResults'] === 'number' ? args['maxResults'] : undefined,
           selector: typeof args['selector'] === 'string' ? args['selector'] : undefined,
+          text: typeof args['text'] === 'string' ? args['text'] : undefined,
           value: typeof args['value'] === 'string' ? args['value'] : undefined,
           script: typeof args['script'] === 'string' ? args['script'] : undefined,
+          key: typeof args['key'] === 'string' ? args['key'] : undefined,
+          x: typeof args['x'] === 'number' ? args['x'] : undefined,
+          y: typeof args['y'] === 'number' ? args['y'] : undefined,
+          deltaX: typeof args['deltaX'] === 'number' ? args['deltaX'] : undefined,
+          deltaY: typeof args['deltaY'] === 'number' ? args['deltaY'] : undefined,
+          pressEnter: Boolean(args['pressEnter']),
+          fullPage: Boolean(args['fullPage']),
+          width: typeof args['width'] === 'number' ? args['width'] : undefined,
+          height: typeof args['height'] === 'number' ? args['height'] : undefined,
+          captureEveryFrame: args['captureEveryFrame'] !== false,
+          framesCount: typeof args['framesCount'] === 'number' ? args['framesCount'] : undefined,
+          frameIntervalMs: typeof args['frameIntervalMs'] === 'number' ? args['frameIntervalMs'] : undefined,
+          scrollStepY: typeof args['scrollStepY'] === 'number' ? args['scrollStepY'] : undefined,
+          waitMs: typeof args['waitMs'] === 'number' ? args['waitMs'] : undefined,
+          steps: Array.isArray(args['steps'])
+            ? (args['steps'] as Parameters<typeof runInstaboxBrowserAction>[1]['steps'])
+            : undefined,
         },
-        ctx.firebaseUser?.uid ?? null,
-      );
-      if (res.ok) {
+        vmOwnerUid,
+        vmOwnerEmail,
+      )) as Record<string, unknown>;
+      if (res['ok']) {
         recordUipcEvent(
           {
             action: `browser_${action}`,
             source: 'vm_browser',
-            summary: `Browser ${action}${args['url'] ? `: ${String(args['url']).slice(0, 80)}` : args['selector'] ? ` (${String(args['selector']).slice(0, 50)})` : ''}`,
+            summary: `Browser ${action}${args['url'] ? `: ${String(args['url']).slice(0, 80)}` : args['query'] ? `: "${String(args['query']).slice(0, 60)}"` : args['selector'] ? ` (${String(args['selector']).slice(0, 50)})` : ''}`,
             status: 'ok',
-            url: typeof args['url'] === 'string' ? args['url'] : undefined,
+            url: (typeof res['url'] === 'string' ? res['url'] : undefined) || (typeof args['url'] === 'string' ? args['url'] : undefined),
           },
-          { machineId: res.machineId || machineId, ownerUid: ctx.firebaseUser?.uid ?? null },
+          {
+            machineId: (typeof res['machineId'] === 'string' ? res['machineId'] : undefined) || machineId,
+            ownerUid: vmOwnerUid,
+            screenshotBase64: typeof res['base64'] === 'string' ? res['base64'] : null,
+          },
         );
       }
       return finish(
-        res.ok,
-        res as unknown as Record<string, unknown>,
-        res.ok ? `vm_browser_action(${action}) OK` : `vm_browser_action failed`,
+        Boolean(res['ok']),
+        res,
+        res['ok']
+          ? `vm_browser_action(${action}) OK (${Array.isArray(res['frames']) ? res['frames'].length : 0} frame(s))`
+          : `vm_browser_action failed: ${String(res['error'] || 'error')}`,
       );
     }
 
     case 'vm_list_processes': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
-      const res = await getInstaboxProcesses(machineId, ctx.firebaseUser?.uid ?? null, Boolean(args['all']));
+      const res = await getInstaboxProcesses(machineId, vmOwnerUid, Boolean(args['all']), vmOwnerEmail);
       return finish(
         res.ok,
         (res.ok ? { ok: true, machineId: res.machineId, ...(res.data || {}) } : { ok: false, error: res.error }) as Record<string, unknown>,
@@ -3958,8 +4288,10 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_get_metrics': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
-      const res = await getInstaboxMetrics(machineId, ctx.firebaseUser?.uid ?? null);
+      const res = await getInstaboxMetrics(machineId, vmOwnerUid, vmOwnerEmail);
       return finish(
         res.ok,
         (res.ok ? { ok: true, machineId: res.machineId, metrics: res.data } : { ok: false, error: res.error }) as Record<string, unknown>,
@@ -3968,6 +4300,8 @@ export async function executeMcpToolCall(
     }
 
     case 'vm_manage_ports': {
+      const blocked = ensureVmAuthorized();
+      if (blocked) return finish(false, blocked, blocked.error, 'warning');
       const machineId = typeof args['machineId'] === 'string' ? args['machineId'] : undefined;
       const action = typeof args['action'] === 'string' ? args['action'].trim().toLowerCase() : 'list';
       if (action === 'publish') {
@@ -3980,7 +4314,8 @@ export async function executeMcpToolCall(
             access: args['access'] === 'private' ? 'private' : args['access'] === 'public' ? 'public' : undefined,
             protocol: args['protocol'] === 'tcp' ? 'tcp' : args['protocol'] === 'http' ? 'http' : undefined,
           },
-          ctx.firebaseUser?.uid ?? null,
+          vmOwnerUid,
+          vmOwnerEmail,
         );
         return finish(
           res.ok,
@@ -3988,7 +4323,7 @@ export async function executeMcpToolCall(
           res.ok ? `Published VM port ${port}` : `vm_manage_ports publish failed: ${res.error}`,
         );
       }
-      const res = await listInstaboxPorts(machineId, ctx.firebaseUser?.uid ?? null);
+      const res = await listInstaboxPorts(machineId, vmOwnerUid, vmOwnerEmail);
       return finish(
         res.ok,
         (res.ok ? { ok: true, machineId: res.machineId, ...(res.data || {}) } : { ok: false, error: res.error }) as Record<string, unknown>,
@@ -4134,31 +4469,75 @@ export async function handleJsonRpcMessage(
         };
       }
       const outcome = await executeMcpToolCall(toolName, toolArgs, context);
-      const isPngImage =
-        outcome.data?.['mimeType'] === 'image/png' &&
-        typeof outcome.data?.['base64'] === 'string' &&
-        outcome.data['base64'].length > 0;
+      const rawData = (outcome.data ?? {}) as Record<string, unknown>;
+      const imageBlocks: Array<{ type: 'image'; data: string; mimeType: string }> = [];
+      const seenB64 = new Set<string>();
 
-      if (isPngImage) {
-        const base64Data = outcome.data['base64'] as string;
-        const { base64: _omitBase64, ...meta } = outcome.data;
+      const extractB64 = (item: Record<string, unknown>): string | null => {
+        if (typeof item['base64'] === 'string' && item['base64'].length > 0) {
+          return item['base64'];
+        }
+        if (typeof item['data_url'] === 'string' && item['data_url'].startsWith('data:image/')) {
+          const idx = item['data_url'].indexOf(',');
+          if (idx > 0) return item['data_url'].slice(idx + 1);
+        }
+        return null;
+      };
+
+      const sanitizedMeta: Record<string, unknown> = { ...rawData };
+      delete sanitizedMeta['base64'];
+
+      for (const frameArrayKey of ['frames', 'screenshots'] as const) {
+        const arr = rawData[frameArrayKey];
+        if (Array.isArray(arr) && arr.length > 0) {
+          sanitizedMeta[frameArrayKey] = arr.map((entry) => {
+            if (!entry || typeof entry !== 'object') return entry;
+            const rec = entry as Record<string, unknown>;
+            const b64 = extractB64(rec);
+            if (b64) {
+              const sig = `${b64.length}:${b64.slice(0, 32)}`;
+              if (!seenB64.has(sig)) {
+                seenB64.add(sig);
+                imageBlocks.push({
+                  type: 'image',
+                  data: b64,
+                  mimeType: typeof rec['mimeType'] === 'string' ? rec['mimeType'] : 'image/png',
+                });
+              }
+            }
+            const { base64: _b, data_url: _d, ...frameMeta } = rec;
+            return frameMeta;
+          });
+        }
+      }
+
+      if (typeof rawData['base64'] === 'string' && rawData['base64'].length > 0) {
+        const topB64 = rawData['base64'];
+        const sig = `${topB64.length}:${topB64.slice(0, 32)}`;
+        if (!seenB64.has(sig)) {
+          seenB64.add(sig);
+          imageBlocks.push({
+            type: 'image',
+            data: topB64,
+            mimeType: typeof rawData['mimeType'] === 'string' ? rawData['mimeType'] : 'image/png',
+          });
+        }
+      }
+
+      if (imageBlocks.length > 0) {
         return {
           jsonrpc: '2.0',
           id,
           result: {
             isError: Boolean(outcome.isError),
             content: [
-              {
-                type: 'image',
-                data: base64Data,
-                mimeType: 'image/png',
-              },
+              ...imageBlocks,
               {
                 type: 'text',
-                text: JSON.stringify(meta, null, 2),
+                text: JSON.stringify(sanitizedMeta, null, 2),
               },
             ],
-            structuredContent: meta,
+            structuredContent: sanitizedMeta,
           },
         };
       }

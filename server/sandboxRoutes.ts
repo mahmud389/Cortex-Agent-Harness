@@ -35,7 +35,10 @@ import {
   vmStopSandboxPreview,
   vmWriteSandboxFile,
 } from './vmSandbox.ts';
-import { hydrateInstaboxSecretFromFirestore } from './instaboxClient.ts';
+import {
+  hydrateInstaboxSecretFromFirestore,
+  registerInstaboxUserEmail,
+} from './instaboxClient.ts';
 import {
   createDisposableProject,
   getDisposableProject,
@@ -81,10 +84,12 @@ export async function handleSandboxRoute(req: SandboxRouteRequest): Promise<Sand
 
   try {
     const ownerUid = firebaseUser?.uid ?? null;
+    const ownerEmail = firebaseUser?.email ?? null;
+    registerInstaboxUserEmail(ownerUid, ownerEmail);
     if (ownerUid && firebaseIdToken) {
       await hydrateInstaboxSecretFromFirestore(ownerUid, firebaseIdToken);
     }
-    const useVm = isVmSandboxAvailable(ownerUid);
+    const useVm = isVmSandboxAvailable(ownerUid, ownerEmail);
 
     // 1. Capabilities discovery
     if (pathname === '/api/sandbox/capabilities' && method === 'GET') {

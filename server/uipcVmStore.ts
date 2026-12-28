@@ -52,6 +52,7 @@ export interface UipcVmSession {
   title: string;
   machineId: string;
   ownerUid: string | null;
+  ownerEmail?: string | null;
   display: string;
   viewOnly: boolean;
   createdAt: string;
@@ -72,6 +73,7 @@ interface SealedUipcPayload {
   m: string; // machineId
   t: string; // title
   o?: string | null; // ownerUid
+  oe?: string | null; // ownerEmail
   d?: string; // display
   v: boolean; // viewOnly
   c: string; // createdAt ISO
@@ -166,6 +168,7 @@ export function sealUipcToken(session: UipcVmSession): string {
     m: session.machineId,
     t: session.title.slice(0, 64),
     ...(session.ownerUid ? { o: session.ownerUid } : {}),
+    ...(session.ownerEmail ? { oe: session.ownerEmail } : {}),
     ...(session.display && session.display !== ':1' ? { d: session.display } : {}),
     ...(session.viewOnly ? { v: 1 } : {}),
     e: expSec,
@@ -211,6 +214,7 @@ export function unsealUipcToken(rawToken: string | undefined | null): UipcVmSess
       title: p.t || 'Live UIPC VM Session',
       machineId: p.m,
       ownerUid: p.o ?? null,
+      ownerEmail: p.oe ?? null,
       display: p.d || ':1',
       viewOnly: Boolean(p.v),
       createdAt: p.c || new Date().toISOString(),
@@ -247,6 +251,7 @@ export function unsealUipcToken(rawToken: string | undefined | null): UipcVmSess
 export function createUipcSession(input: {
   machineId: string;
   ownerUid?: string | null;
+  ownerEmail?: string | null;
   title?: string;
   display?: string;
   viewOnly?: boolean;
@@ -269,6 +274,7 @@ export function createUipcSession(input: {
     title: (input.title || 'Live AI Virtual Machine').trim().slice(0, 120),
     machineId: input.machineId,
     ownerUid: input.ownerUid ?? null,
+    ownerEmail: input.ownerEmail ?? null,
     display: input.display || ':1',
     viewOnly: Boolean(input.viewOnly),
     createdAt: new Date(now).toISOString(),

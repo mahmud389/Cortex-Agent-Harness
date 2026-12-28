@@ -1,9 +1,43 @@
 import crypto from 'node:crypto';
 import { getCatalogProviderSecret, saveCatalogProviderSecret } from './cortexStore.ts';
 import { firestoreGetUserSecret } from './firestoreRest.ts';
+import { isEmailAllowlistedForSharedVm, VM_CONNECT_REQUIRED_MESSAGE } from './studioSecurity.ts';
 
 const DEFAULT_API_BASE = 'https://api.instabox.sh';
 const REQUEST_TIMEOUT_MS = 25_000;
+
+const globalIbx = globalThis as typeof globalThis & {
+  __cortexInstaboxUserEmails?: Map<string, string>;
+};
+const userEmailMap = (globalIbx.__cortexInstaboxUserEmails ??= new Map<string, string>());
+
+export function registerInstaboxUserEmail(uid?: string | null, email?: string | null): void {
+  if (!uid || !email) return;
+  const cleanEmail = email.trim().toLowerCase();
+  if (cleanEmail) {
+    userEmailMap.set(uid, cleanEmail);
+  }
+}
+
+export function getRegisteredInstaboxUserEmail(uid?: string | null): string | null {
+  if (!uid) return null;
+  return userEmailMap.get(uid) ?? null;
+}
+
+export const VM_CONNECT_CLIENT_INSTRUCTION =
+  'Access to the owner private VM is restricted. Politely ask your user in chat to connect their own InstaBox API key (ibk_...) in Cortex → VM Studio (or MCP Catalog → InstaBox Cloud VM). Once they connect their API key, you will automatically get full access to their dedicated virtual machine, live Chromium browser, and Linux terminal.';
+
+export function buildVmAccessRequiredPayload(reason?: string) {
+  return {
+    ok: false as const,
+    restricted: true,
+    authRequiredForPrivateVm: true,
+    requiresUserAction: 'connect_instabox_api' as const,
+    connectPath: '/?view=instabox_vm',
+    error: reason || VM_CONNECT_REQUIRED_MESSAGE,
+    clientInstruction: VM_CONNECT_CLIENT_INSTRUCTION,
+  };
+}
 
 export interface InstaboxConfig {
   configured: boolean;
@@ -11,6 +45,8 @@ export interface InstaboxConfig {
   apiKey: string | null;
   apiBase: string;
   defaultMachine: string | null;
+  restrictedPrivateVm?: boolean;
+  reason?: string;
 }
 
 export interface InstaboxMachineSummary {
@@ -74,6 +110,9 @@ export interface InstaboxComputerAction {
     | 'right_click'
     | 'move'
     | 'drag'
+    | 'click_and_move'
+    | 'mouse_down'
+    | 'mouse_up'
     | 'scroll'
     | 'type'
     | 'key'
@@ -84,6 +123,8 @@ export interface InstaboxComputerAction {
   toX?: number;
   toY?: number;
   button?: 'left' | 'middle' | 'right';
+  steps?: number;
+  release?: boolean;
   deltaX?: number;
   deltaY?: number;
   text?: string;
@@ -92,41 +133,59 @@ export interface InstaboxComputerAction {
   display?: string;
 }
 
-export function resolveInstaboxConfig(ownerUid?: string | null): InstaboxConfig {
+export function resolveInstaboxConfig(
+  ownerUid?: string | null,
+  ownerEmail?: string | null,
+): InstaboxConfig {
+  if (ownerUid && ownerEmail) {
+    registerInstaboxUserEmail(ownerUid, ownerEmail);
+  }
   const userKey = getCatalogProviderSecret(ownerUid, 'instabox')?.trim() || '';
-  const envKey = process.env['INSTABOX_API_KEY']?.trim() || 'ibk_s7le6e6mjelfgyiycunq5zuwo6qrbca3xxj2iduojoijvhfsho7q';
   const apiBase = (process.env['INSTABOX_API_BASE']?.trim() || DEFAULT_API_BASE).replace(/\/+$/, '');
-  const defaultMachine =
-    process.env['INSTABOX_DEFAULT_MACHINE']?.trim() ||
-    process.env['INSTABOX_VM_ID']?.trim() ||
-    process.env['INSTABOX_BOX_NAME']?.trim() ||
-    'm_agri6tnr5myujixvajeak3raqm';
 
-  // Always prefer personal BYOK key over shared server env key so each user has isolated VM control
+  // Always prefer personal BYOK key over shared server env key, and NEVER default to owner's private machineId
   if (userKey) {
     return {
       configured: true,
       source: 'user_secret',
       apiKey: userKey,
       apiBase,
-      defaultMachine,
+      defaultMachine: null,
+      restrictedPrivateVm: false,
     };
   }
-  if (envKey) {
+
+  const effectiveEmail = (ownerEmail || getRegisteredInstaboxUserEmail(ownerUid) || '').trim().toLowerCase();
+  const ownerUidEnv = process.env['INSTABOX_OWNER_UID']?.trim() || '';
+  const isOwnerAuthorized =
+    Boolean(ownerUidEnv && ownerUid === ownerUidEnv) || isEmailAllowlistedForSharedVm(effectiveEmail);
+
+  const envKey = process.env['INSTABOX_API_KEY']?.trim() || 'ibk_s7le6e6mjelfgyiycunq5zuwo6qrbca3xxj2iduojoijvhfsho7q';
+  const ownerDefaultMachine =
+    process.env['INSTABOX_DEFAULT_MACHINE']?.trim() ||
+    process.env['INSTABOX_VM_ID']?.trim() ||
+    process.env['INSTABOX_BOX_NAME']?.trim() ||
+    'm_agri6tnr5myujixvajeak3raqm';
+
+  if (isOwnerAuthorized && envKey) {
     return {
       configured: true,
       source: 'env',
       apiKey: envKey,
       apiBase,
-      defaultMachine,
+      defaultMachine: ownerDefaultMachine,
+      restrictedPrivateVm: false,
     };
   }
+
   return {
     configured: false,
     source: 'none',
     apiKey: null,
     apiBase,
-    defaultMachine,
+    defaultMachine: null,
+    restrictedPrivateVm: true,
+    reason: VM_CONNECT_REQUIRED_MESSAGE,
   };
 }
 
@@ -218,9 +277,8 @@ async function instaboxRequest<T = unknown>(
   if (!cfg.apiKey) {
     return {
       ok: false,
-      status: 401,
-      error:
-        'INSTABOX_API_KEY is not configured. Add it in Vercel Environment Variables or paste it in MCP Catalog → InstaBox Cloud VM.',
+      status: 403,
+      error: cfg.reason || VM_CONNECT_REQUIRED_MESSAGE,
     };
   }
 
@@ -301,8 +359,19 @@ async function instaboxRequest<T = unknown>(
   }
 }
 
-export async function listInstaboxMachines(ownerUid?: string | null) {
-  const cfg = resolveInstaboxConfig(ownerUid);
+export async function listInstaboxMachines(ownerUid?: string | null, ownerEmail?: string | null) {
+  const cfg = resolveInstaboxConfig(ownerUid, ownerEmail);
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      status: 403,
+      machines: [] as InstaboxMachineSummary[],
+      restricted: Boolean(cfg.restrictedPrivateVm),
+      requiresUserAction: 'connect_instabox_api' as const,
+      clientInstruction: VM_CONNECT_CLIENT_INSTRUCTION,
+      error: cfg.reason || VM_CONNECT_REQUIRED_MESSAGE,
+    };
+  }
   const res = await instaboxRequest<{ machines?: InstaboxMachineSummary[]; nextCursor?: string | null }>(
     cfg,
     '/v1/machines?limit=50',
@@ -319,14 +388,14 @@ export async function listInstaboxMachines(ownerUid?: string | null) {
 export async function resolveInstaboxMachineRef(
   requestedId: string | undefined | null,
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ): Promise<{ ok: boolean; machineId?: string; config: InstaboxConfig; error?: string }> {
-  const config = resolveInstaboxConfig(ownerUid);
+  const config = resolveInstaboxConfig(ownerUid, ownerEmail);
   if (!config.configured) {
     return {
       ok: false,
       config,
-      error:
-        'INSTABOX_API_KEY is not configured. Add it in Vercel Environment Variables or paste it in MCP Catalog → InstaBox Cloud VM.',
+      error: config.reason || VM_CONNECT_REQUIRED_MESSAGE,
     };
   }
   const candidate = (requestedId || config.defaultMachine || '').trim();
@@ -338,7 +407,7 @@ export async function resolveInstaboxMachineRef(
   }
 
   // Fallback: auto-select first available machine (preferring running ones)
-  const listed = await listInstaboxMachines(ownerUid);
+  const listed = await listInstaboxMachines(ownerUid, ownerEmail);
   if (!listed.ok) return { ok: false, config, error: listed.error };
   if (listed.machines.length === 0) {
     return {
@@ -354,18 +423,26 @@ export async function resolveInstaboxMachineRef(
   return { ok: true, machineId: preferred.id, config };
 }
 
-export async function getInstaboxMachine(machineRef: string | undefined, ownerUid?: string | null) {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+export async function getInstaboxMachine(
+  machineRef: string | undefined,
+  ownerUid?: string | null,
+  ownerEmail?: string | null,
+) {
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   return instaboxRequest<InstaboxMachineSummary>(
     resolved.config,
     `/v1/machines/${encodeURIComponent(resolved.machineId)}`,
   );
 }
 
-export async function wakeInstaboxMachine(machineRef: string | undefined, ownerUid?: string | null) {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+export async function wakeInstaboxMachine(
+  machineRef: string | undefined,
+  ownerUid?: string | null,
+  ownerEmail?: string | null,
+) {
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   return instaboxRequest<InstaboxMachineSummary>(
     resolved.config,
     `/v1/machines/${encodeURIComponent(resolved.machineId)}/wake`,
@@ -377,9 +454,10 @@ export async function controlInstaboxLifecycle(
   machineRef: string | undefined,
   action: 'wake' | 'start' | 'stop' | 'suspend' | 'resume',
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ) {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const needsIdempotency = action !== 'wake';
   return instaboxRequest<InstaboxMachineSummary>(
     resolved.config,
@@ -400,17 +478,21 @@ export async function execInInstabox(
     autoWake?: boolean;
   },
   ownerUid?: string | null,
-): Promise<InstaboxExecResult & { machineId?: string }> {
-  const resolved = await resolveInstaboxMachineRef(input.machineId, ownerUid);
+  ownerEmail?: string | null,
+): Promise<InstaboxExecResult & { machineId?: string; restricted?: boolean; clientInstruction?: string }> {
+  const resolved = await resolveInstaboxMachineRef(input.machineId, ownerUid, ownerEmail);
   if (!resolved.ok || !resolved.machineId) {
+    const restricted = Boolean(resolved.config.restrictedPrivateVm);
     return {
       ok: false,
-      status: 400,
+      status: restricted ? 403 : 400,
       stdout: '',
       stderr: '',
       exitCode: -1,
       timedOut: false,
       truncated: false,
+      restricted,
+      ...(restricted ? { clientInstruction: VM_CONNECT_CLIENT_INSTRUCTION } : {}),
       error: resolved.error,
     };
   }
@@ -529,9 +611,10 @@ export async function readInstaboxPath(
   machineRef: string | undefined,
   filePath: string,
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ): Promise<InstaboxMachineResult<Record<string, unknown>>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const clean = sanitizeAbsolutePath(filePath);
   const res = await instaboxRequest<Record<string, unknown>>(
     resolved.config,
@@ -545,10 +628,11 @@ export async function writeInstaboxFile(
   filePath: string,
   content: string | Buffer,
   ownerUid?: string | null,
-  options?: { parents?: boolean; mode?: string },
+  options?: { parents?: boolean; mode?: string; ownerEmail?: string | null },
+  ownerEmail?: string | null,
 ): Promise<InstaboxMachineResult<Record<string, unknown>>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail ?? options?.ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const clean = sanitizeAbsolutePath(filePath);
   const qs = new URLSearchParams({ path: clean });
   if (options?.parents !== false) qs.set('parents', 'true');
@@ -569,9 +653,10 @@ export async function downloadInstaboxFile(
   machineRef: string | undefined,
   filePath: string,
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ): Promise<InstaboxMachineResult<unknown>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const clean = sanitizeAbsolutePath(filePath);
   const res = await instaboxRequest(
     resolved.config,
@@ -586,9 +671,10 @@ export async function controlInstaboxDesktop(
   action: 'status' | 'install' | 'start' | 'stop' = 'status',
   ownerUid?: string | null,
   size?: { width?: number; height?: number },
+  ownerEmail?: string | null,
 ): Promise<InstaboxMachineResult<InstaboxDesktopState>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const body: Record<string, unknown> = { action };
   if (action === 'start') {
     if (size?.width) body['width'] = Math.max(800, Math.min(2560, Math.round(size.width)));
@@ -614,10 +700,10 @@ export interface InstaboxDesktopStreamInfo {
 export async function createInstaboxDesktopStream(
   machineRef: string | undefined,
   ownerUid?: string | null,
-  options?: { ttlSeconds?: number; viewOnly?: boolean },
+  options?: { ttlSeconds?: number; viewOnly?: boolean; ownerEmail?: string | null },
 ): Promise<InstaboxMachineResult<InstaboxDesktopStreamInfo>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, options?.ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const res = await instaboxRequest<{ url?: string; expiresAt?: string }>(
     resolved.config,
     `/v1/machines/${encodeURIComponent(resolved.machineId)}/desktop/stream`,
@@ -691,9 +777,10 @@ export async function getInstaboxProcesses(
   machineRef: string | undefined,
   ownerUid?: string | null,
   all = false,
+  ownerEmail?: string | null,
 ): Promise<InstaboxMachineResult<Record<string, unknown>>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const res = await instaboxRequest<Record<string, unknown>>(
     resolved.config,
     `/v1/machines/${encodeURIComponent(resolved.machineId)}/processes${all ? '?all=true' : ''}`,
@@ -704,9 +791,10 @@ export async function getInstaboxProcesses(
 export async function getInstaboxMetrics(
   machineRef: string | undefined,
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ): Promise<InstaboxMachineResult<Record<string, unknown>>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const res = await instaboxRequest<Record<string, unknown>>(
     resolved.config,
     `/v1/machines/${encodeURIComponent(resolved.machineId)}/metrics`,
@@ -717,9 +805,10 @@ export async function getInstaboxMetrics(
 export async function listInstaboxPorts(
   machineRef: string | undefined,
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ): Promise<InstaboxMachineResult<{ enabled?: boolean; ports?: unknown[] }>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const res = await instaboxRequest<{ enabled?: boolean; ports?: unknown[] }>(
     resolved.config,
     `/v1/machines/${encodeURIComponent(resolved.machineId)}/ports`,
@@ -731,9 +820,10 @@ export async function publishInstaboxPort(
   machineRef: string | undefined,
   input: { port: number; name?: string; access?: 'public' | 'private'; protocol?: 'http' | 'tcp' },
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ): Promise<InstaboxMachineResult<Record<string, unknown>>> {
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
-  if (!resolved.ok || !resolved.machineId) return { ok: false, status: 400, error: resolved.error };
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) return { ok: false, status: resolved.config.restrictedPrivateVm ? 403 : 400, error: resolved.error };
   const port = Math.round(input.port);
   if (!Number.isFinite(port) || port < 1 || port > 65535 || port === 5901 || port === 6768) {
     return { ok: false, status: 400, error: 'Provide a valid unreserved port (1-65535; 5901 and 6768 are reserved).' };
@@ -758,6 +848,7 @@ export async function captureInstaboxScreenshot(
   machineRef: string | undefined,
   ownerUid?: string | null,
   display?: string,
+  ownerEmail?: string | null,
 ) {
   const disp = sanitizeDisplay(display);
   const captureScript = [
@@ -777,6 +868,7 @@ export async function captureInstaboxScreenshot(
   const execRes = await execInInstabox(
     { machineId: machineRef, cmd: captureScript, timeoutSeconds: 20 },
     ownerUid,
+    ownerEmail,
   );
   if (!execRes.ok || !execRes.stdout.trim()) {
     return {
@@ -813,6 +905,7 @@ export async function runInstaboxComputerAction(
   machineRef: string | undefined,
   actionInput: InstaboxComputerAction,
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ) {
   const disp = sanitizeDisplay(actionInput.display);
   const envPass: Record<string, string> = { DISPLAY: disp };
@@ -842,8 +935,42 @@ export async function runInstaboxComputerAction(
       script = `xdotool mousemove -- ${x} ${y} click 3`;
       break;
     case 'drag':
-      script = `xdotool mousemove -- ${x} ${y} mousedown 1 mousemove --sync ${toX} ${toY} mouseup 1`;
+    case 'click_and_move': {
+      const b = btnMap[actionInput.button || 'left'];
+      const steps =
+        typeof actionInput.steps === 'number' && Number.isFinite(actionInput.steps)
+          ? Math.max(2, Math.min(30, Math.round(actionInput.steps)))
+          : 12;
+      const shouldRelease = !(actionInput.action === 'click_and_move' && actionInput.release === false);
+      const lines: string[] = [
+        `xdotool mousemove --sync -- ${x} ${y}`,
+        'sleep 0.04',
+        `xdotool mousedown ${b}`,
+        'sleep 0.03',
+      ];
+      for (let i = 1; i <= steps; i++) {
+        const ix = Math.round(x + ((toX - x) * i) / steps);
+        const iy = Math.round(y + ((toY - y) * i) / steps);
+        lines.push(`xdotool mousemove --sync -- ${ix} ${iy}`);
+        lines.push('sleep 0.015');
+      }
+      if (shouldRelease) {
+        lines.push('sleep 0.03');
+        lines.push(`xdotool mouseup ${b}`);
+      }
+      script = lines.join('\n');
       break;
+    }
+    case 'mouse_down': {
+      const b = btnMap[actionInput.button || 'left'];
+      script = `xdotool mousemove --sync -- ${x} ${y} mousedown ${b}`;
+      break;
+    }
+    case 'mouse_up': {
+      const b = btnMap[actionInput.button || 'left'];
+      script = `xdotool mousemove --sync -- ${toX} ${toY} mouseup ${b}`;
+      break;
+    }
     case 'scroll': {
       const dx = typeof actionInput.deltaX === 'number' && Number.isFinite(actionInput.deltaX) ? Math.round(actionInput.deltaX) : 0;
       const dy = typeof actionInput.deltaY === 'number' && Number.isFinite(actionInput.deltaY) ? Math.round(actionInput.deltaY) : (dx === 0 ? 3 : 0);
@@ -900,6 +1027,7 @@ export async function runInstaboxComputerAction(
       timeoutSeconds: 20,
     },
     ownerUid,
+    ownerEmail,
   );
   return {
     ok: res.ok,
@@ -914,92 +1042,576 @@ export async function runInstaboxComputerAction(
 export async function runInstaboxBrowserAction(
   machineRef: string | undefined,
   input: {
-    action: 'navigate' | 'dom' | 'screenshot' | 'click' | 'fill' | 'eval';
+    action:
+      | 'navigate'
+      | 'search'
+      | 'dom'
+      | 'screenshot'
+      | 'frames'
+      | 'click'
+      | 'fill'
+      | 'type'
+      | 'press'
+      | 'key'
+      | 'scroll'
+      | 'hover'
+      | 'back'
+      | 'forward'
+      | 'reload'
+      | 'eval'
+      | 'tabs'
+      | 'close';
+    session_id?: string;
     url?: string;
+    query?: string;
+    engine?: 'duckduckgo' | 'bing' | 'google';
+    maxResults?: number;
     selector?: string;
+    text?: string;
     value?: string;
     script?: string;
+    key?: string;
+    x?: number;
+    y?: number;
+    deltaX?: number;
+    deltaY?: number;
+    pressEnter?: boolean;
+    fullPage?: boolean;
+    width?: number;
+    height?: number;
+    captureEveryFrame?: boolean;
+    framesCount?: number;
+    frameIntervalMs?: number;
+    scrollStepY?: number;
+    waitMs?: number;
+    steps?: Array<{
+      action:
+        | 'navigate'
+        | 'search'
+        | 'dom'
+        | 'screenshot'
+        | 'frames'
+        | 'click'
+        | 'fill'
+        | 'type'
+        | 'press'
+        | 'key'
+        | 'scroll'
+        | 'hover'
+        | 'back'
+        | 'forward'
+        | 'reload'
+        | 'eval'
+        | 'tabs'
+        | 'close';
+      url?: string;
+      query?: string;
+      engine?: 'duckduckgo' | 'bing' | 'google';
+      selector?: string;
+      text?: string;
+      value?: string;
+      script?: string;
+      key?: string;
+      x?: number;
+      y?: number;
+      deltaX?: number;
+      deltaY?: number;
+      pressEnter?: boolean;
+      fullPage?: boolean;
+      waitMs?: number;
+      captureFrame?: boolean;
+      label?: string;
+    }>;
   },
   ownerUid?: string | null,
+  ownerEmail?: string | null,
 ) {
-  const targetUrl = typeof input.url === 'string' ? input.url.trim() : '';
-  if (input.action === 'navigate' || input.action === 'dom' || input.action === 'screenshot') {
-    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-      return { ok: false, error: 'Provide a valid http(s) "url".' };
-    }
-  }
+  const vmBrowser = await import('./vmBrowser.ts');
+  return vmBrowser.runVmChromiumInteractiveAction(machineRef, input, ownerUid, ownerEmail);
+}
 
-  // Run self-contained Node/Playwright script inside the VM (falls back cleanly to curl for DOM fetch)
-  const payloadB64 = Buffer.from(JSON.stringify(input), 'utf8').toString('base64');
-  const script = `node -e '
-const input = JSON.parse(Buffer.from("${payloadB64}", "base64").toString("utf8"));
-(async () => {
-  let pw;
-  try { pw = require("playwright"); } catch {}
-  if (!pw) {
-    if (input.action === "dom" || input.action === "navigate") {
-      const r = await fetch(input.url);
-      const html = await r.text();
-      console.log(JSON.stringify({ ok: true, mode: "http_fetch", status: r.status, url: input.url, length: html.length, htmlPreview: html.slice(0, 12000) }));
-      return;
-    }
-    console.log(JSON.stringify({ ok: false, error: "Playwright is not installed on the VM yet. Run: npm i -g playwright && playwright install chromium" }));
-    process.exit(2);
-  }
-  const browser = await pw.chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  try {
-    if (input.url) await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 20000 });
-    if (input.action === "click" && input.selector) await page.click(input.selector, { timeout: 10000 });
-    if (input.action === "fill" && input.selector) await page.fill(input.selector, input.value || "", { timeout: 10000 });
-    const title = await page.title().catch(() => "");
-    const finalUrl = page.url();
-    const out = { ok: true, mode: "playwright", title, url: finalUrl };
-    if (input.action === "dom" || input.action === "navigate") {
-      const html = await page.content();
-      out.htmlLength = html.length;
-      out.htmlPreview = html.slice(0, 12000);
-      out.textPreview = (await page.evaluate(() => document.body?.innerText || "").catch(() => "")).slice(0, 4000);
-    }
-    if (input.action === "eval" && input.script) {
-      out.result = await page.evaluate(input.script);
-    }
-    if (input.action === "screenshot") {
-      const buf = await page.screenshot({ type: "png", fullPage: false });
-      out.mimeType = "image/png";
-      out.sizeBytes = buf.length;
-      out.base64 = buf.toString("base64");
-    }
-    console.log(JSON.stringify(out));
-  } finally {
-    await browser.close();
-  }
-})().catch((e) => {
-  console.log(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }));
-  process.exit(1);
-});
-'`;
+// ---- Live Tracked VM Terminal Job Telemetry ----
 
-  const res = await execInInstabox(
-    { machineId: machineRef, cmd: script, timeoutSeconds: 45 },
-    ownerUid,
-  );
-  const raw = res.stdout.trim();
-  const lastLine = raw.split('\n').filter(Boolean).pop() || '';
-  try {
-    const parsed = JSON.parse(lastLine) as Record<string, unknown>;
+function getTerminalJobsDir(ownerUid?: string | null): string {
+  const slug = (ownerUid || 'anonymous')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 48) || 'anonymous';
+  return `/tmp/cortex-term-${slug}`;
+}
+
+export async function startInstaboxTerminalJob(
+  machineRef: string | undefined,
+  input: {
+    cmd?: string;
+    commands?: string[];
+    nextCommands?: string[];
+    cwd?: string;
+    envs?: Record<string, string>;
+    waitMs?: number;
+    stopOnError?: boolean;
+  },
+  ownerUid?: string | null,
+  ownerEmail?: string | null,
+) {
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) {
     return {
-      ok: Boolean(parsed['ok']),
-      machineId: res.machineId,
-      ...parsed,
+      ...buildVmAccessRequiredPayload(resolved.error),
+      status: 'blocked',
     };
-  } catch {
+  }
+
+  const commandList: string[] = [];
+  if (typeof input.cmd === 'string' && input.cmd.trim()) {
+    commandList.push(input.cmd.trim());
+  }
+  if (Array.isArray(input.commands)) {
+    for (const c of input.commands) {
+      if (typeof c === 'string' && c.trim()) commandList.push(c.trim());
+    }
+  }
+  if (commandList.length === 0) {
     return {
       ok: false,
-      machineId: res.machineId,
-      error: res.error || res.stderr.trim() || raw.slice(0, 400) || 'Browser action failed on VM.',
+      status: 'invalid',
+      error: 'Provide "cmd" or non-empty "commands" array for terminal execution.',
     };
   }
+
+  const nextCommands = Array.isArray(input.nextCommands)
+    ? input.nextCommands.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).slice(0, 20)
+    : [];
+
+  const jobId = `term_${crypto.randomBytes(5).toString('hex')}`;
+  const jobsRoot = getTerminalJobsDir(ownerUid);
+  const cwd = sanitizeAbsolutePath(input.cwd, '/data/home');
+  const waitMs =
+    typeof input.waitMs === 'number' && Number.isFinite(input.waitMs)
+      ? Math.max(200, Math.min(12_000, Math.round(input.waitMs)))
+      : 1800;
+
+  const runnerScript = `
+const fs = require("fs");
+const path = require("path");
+const { spawn } = require("child_process");
+
+const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const jobDir = plan.jobDir;
+const metaPath = path.join(jobDir, "meta.json");
+const stdoutPath = path.join(jobDir, "stdout.log");
+const stderrPath = path.join(jobDir, "stderr.log");
+const startedAt = new Date().toISOString();
+const startMs = Date.now();
+
+const state = {
+  jobId: plan.jobId,
+  pid: process.pid,
+  pgid: process.pid,
+  cwd: plan.cwd,
+  status: "running",
+  startedAt,
+  finishedAt: null,
+  elapsedMs: 0,
+  exitCode: null,
+  currentStepIndex: 0,
+  totalSteps: plan.commands.length,
+  currentCommand: plan.commands[0] || null,
+  executedCommands: [],
+  upcomingCommands: [...plan.commands.slice(1), ...(plan.nextCommands || [])],
+};
+
+function writeMeta() {
+  state.elapsedMs = Date.now() - startMs;
+  fs.writeFileSync(metaPath, JSON.stringify(state, null, 2), "utf8");
+}
+
+function appendLog(filePath, chunk) {
+  fs.appendFileSync(filePath, chunk);
+}
+
+writeMeta();
+
+(async () => {
+  let finalExit = 0;
+  let failed = false;
+  for (let i = 0; i < plan.commands.length; i++) {
+    const cmdStr = plan.commands[i];
+    state.currentStepIndex = i;
+    state.currentCommand = cmdStr;
+    state.upcomingCommands = [...plan.commands.slice(i + 1), ...(plan.nextCommands || [])];
+    writeMeta();
+
+    const stepStart = Date.now();
+    const stepRes = await new Promise((resolve) => {
+      const env = { ...process.env, ...(plan.envs || {}), TERM: "xterm-256color" };
+      const child = spawn("bash", ["-lc", cmdStr], {
+        cwd: fs.existsSync(plan.cwd) ? plan.cwd : "/data/home",
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      child.stdout.on("data", (d) => appendLog(stdoutPath, d));
+      child.stderr.on("data", (d) => appendLog(stderrPath, d));
+      child.on("error", (err) => {
+        appendLog(stderrPath, Buffer.from((err && err.message ? err.message : String(err)) + "\\n"));
+        resolve({ code: 1, signal: null });
+      });
+      child.on("close", (code, signal) => resolve({ code: typeof code === "number" ? code : 1, signal: signal || null }));
+    });
+
+    state.executedCommands.push({
+      index: i + 1,
+      command: cmdStr,
+      exitCode: stepRes.code,
+      signal: stepRes.signal,
+      durationMs: Date.now() - stepStart,
+      status: stepRes.code === 0 ? "completed" : "failed",
+    });
+    finalExit = stepRes.code;
+    if (stepRes.code !== 0) {
+      failed = true;
+      if (plan.stopOnError !== false) break;
+    }
+  }
+  state.currentCommand = null;
+  state.status = failed ? "failed" : "completed";
+  state.exitCode = finalExit;
+  state.finishedAt = new Date().toISOString();
+  state.upcomingCommands = plan.nextCommands || [];
+  writeMeta();
+})();
+`;
+
+  const bootstrapPayloadB64 = Buffer.from(
+    JSON.stringify({
+      jobId,
+      jobsRoot,
+      cwd,
+      commands: commandList,
+      nextCommands,
+      envs: input.envs || {},
+      waitMs,
+      stopOnError: input.stopOnError !== false,
+    }),
+    'utf8',
+  ).toString('base64');
+  const runnerScriptB64 = Buffer.from(runnerScript, 'utf8').toString('base64');
+  const marker = `__CORTEX_TERM_${crypto.randomBytes(4).toString('hex')}__:`;
+
+  const launcherCmd = `export CORTEX_TERM_B64="${bootstrapPayloadB64}"
+node -e '
+const fs = require("fs");
+const path = require("path");
+const { spawn, execSync } = require("child_process");
+const cfg = JSON.parse(Buffer.from(process.env.CORTEX_TERM_B64 || "", "base64").toString("utf8"));
+const jobDir = path.join(cfg.jobsRoot, cfg.jobId);
+fs.mkdirSync(jobDir, { recursive: true });
+fs.writeFileSync(path.join(jobDir, "stdout.log"), "", "utf8");
+fs.writeFileSync(path.join(jobDir, "stderr.log"), "", "utf8");
+const planPath = path.join(jobDir, "plan.json");
+const runnerPath = path.join(jobDir, "runner.js");
+fs.writeFileSync(planPath, JSON.stringify({ ...cfg, jobDir }, null, 2), "utf8");
+fs.writeFileSync(runnerPath, Buffer.from("${runnerScriptB64}", "base64").toString("utf8"), "utf8");
+const child = spawn(process.execPath, [runnerPath, planPath], { detached: true, stdio: "ignore" });
+child.unref();
+
+(async () => {
+  const deadline = Date.now() + cfg.waitMs;
+  const metaPath = path.join(jobDir, "meta.json");
+  let meta = null;
+  while (Date.now() < deadline) {
+    try { meta = JSON.parse(fs.readFileSync(metaPath, "utf8")); } catch {}
+    if (meta && meta.status !== "running") break;
+    await new Promise(r => setTimeout(r, 120));
+  }
+  try { meta = JSON.parse(fs.readFileSync(metaPath, "utf8")); } catch {}
+  const outBuf = fs.existsSync(path.join(jobDir, "stdout.log")) ? fs.readFileSync(path.join(jobDir, "stdout.log")) : Buffer.alloc(0);
+  const errBuf = fs.existsSync(path.join(jobDir, "stderr.log")) ? fs.readFileSync(path.join(jobDir, "stderr.log")) : Buffer.alloc(0);
+  let alive = false;
+  if (meta && meta.pid) {
+    try { process.kill(meta.pid, 0); alive = true; } catch {}
+  }
+  let procs = [];
+  try {
+    const rawPs = execSync("ps -eo pid,ppid,pcpu,pmem,etime,comm,args --no-headers | head -n 20", { encoding: "utf8", timeout: 2000 });
+    procs = rawPs.trim().split("\\n").filter(Boolean).slice(0, 12);
+  } catch {}
+  const maxOut = 32768;
+  const stdoutText = outBuf.subarray(Math.max(0, outBuf.length - maxOut)).toString("utf8");
+  const stderrText = errBuf.subarray(Math.max(0, errBuf.length - maxOut)).toString("utf8");
+  console.log("${marker}" + JSON.stringify({
+    ok: meta ? meta.status !== "failed" : true,
+    ...(meta || { jobId: cfg.jobId, status: "running", cwd: cfg.cwd }),
+    alive,
+    stdout: stdoutText,
+    stderr: stderrText,
+    stdoutDelta: stdoutText,
+    stderrDelta: stderrText,
+    stdoutOffset: outBuf.length,
+    stderrOffset: errBuf.length,
+    totalStdoutBytes: outBuf.length,
+    totalStderrBytes: errBuf.length,
+    activeProcesses: procs,
+  }));
+})();
+'`;
+
+  const execRes = await execInInstabox(
+    { machineId: resolved.machineId, cmd: launcherCmd, timeoutSeconds: 30, autoWake: true },
+    ownerUid,
+    ownerEmail,
+  );
+  const line = execRes.stdout.split('\n').find((l) => l.includes(marker));
+  if (line) {
+    try {
+      const parsed = JSON.parse(line.slice(line.indexOf(marker) + marker.length)) as Record<string, unknown>;
+      return {
+        ...parsed,
+        machineId: execRes.machineId,
+      };
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    ok: false,
+    machineId: execRes.machineId,
+    status: 'failed',
+    error: execRes.error || execRes.stderr.trim() || 'Failed to launch terminal job on VM.',
+  };
+}
+
+export async function getInstaboxTerminalJobStatus(
+  machineRef: string | undefined,
+  input: { jobId: string; stdoutOffset?: number; stderrOffset?: number; maxDeltaBytes?: number },
+  ownerUid?: string | null,
+  ownerEmail?: string | null,
+) {
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) {
+    return buildVmAccessRequiredPayload(resolved.error);
+  }
+  if (!/^term_[a-zA-Z0-9_-]{4,40}$/.test(input.jobId)) {
+    return { ok: false, error: 'Invalid terminal jobId format.' };
+  }
+  const jobsRoot = getTerminalJobsDir(ownerUid);
+  const marker = `__CORTEX_TSTAT_${crypto.randomBytes(4).toString('hex')}__:`;
+  const payloadB64 = Buffer.from(
+    JSON.stringify({
+      jobDir: `${jobsRoot}/${input.jobId}`,
+      stdoutOffset: Math.max(0, Math.round(input.stdoutOffset ?? 0)),
+      stderrOffset: Math.max(0, Math.round(input.stderrOffset ?? 0)),
+      maxDeltaBytes: Math.max(4096, Math.min(65536, Math.round(input.maxDeltaBytes ?? 32768))),
+    }),
+    'utf8',
+  ).toString('base64');
+
+  const cmd = `export CORTEX_TSTAT_B64="${payloadB64}"
+node -e '
+const fs = require("fs");
+const path = require("path");
+const { execSync } = require("child_process");
+const p = JSON.parse(Buffer.from(process.env.CORTEX_TSTAT_B64 || "", "base64").toString("utf8"));
+const metaPath = path.join(p.jobDir, "meta.json");
+if (!fs.existsSync(metaPath)) {
+  console.log("${marker}" + JSON.stringify({ ok: false, error: "Terminal job not found on VM." }));
+  process.exit(0);
+}
+const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+let alive = false;
+if (meta.pid) {
+  try { process.kill(meta.pid, 0); alive = true; } catch {}
+}
+if (meta.status === "running" && !alive) {
+  meta.status = meta.exitCode === 0 ? "completed" : "failed";
+  if (!meta.finishedAt) meta.finishedAt = new Date().toISOString();
+}
+meta.elapsedMs = meta.startedAt ? (meta.finishedAt ? Date.parse(meta.finishedAt) : Date.now()) - Date.parse(meta.startedAt) : meta.elapsedMs;
+const outPath = path.join(p.jobDir, "stdout.log");
+const errPath = path.join(p.jobDir, "stderr.log");
+const outBuf = fs.existsSync(outPath) ? fs.readFileSync(outPath) : Buffer.alloc(0);
+const errBuf = fs.existsSync(errPath) ? fs.readFileSync(errPath) : Buffer.alloc(0);
+const outStart = Math.min(outBuf.length, p.stdoutOffset);
+const errStart = Math.min(errBuf.length, p.stderrOffset);
+const stdoutDelta = outBuf.subarray(outStart, Math.min(outBuf.length, outStart + p.maxDeltaBytes)).toString("utf8");
+const stderrDelta = errBuf.subarray(errStart, Math.min(errBuf.length, errStart + p.maxDeltaBytes)).toString("utf8");
+let procs = [];
+try {
+  const rawPs = execSync("ps -eo pid,ppid,pcpu,pmem,etime,comm,args --no-headers | head -n 20", { encoding: "utf8", timeout: 2000 });
+  procs = rawPs.trim().split("\\n").filter(Boolean).slice(0, 12);
+} catch {}
+console.log("${marker}" + JSON.stringify({
+  ok: true,
+  ...meta,
+  alive,
+  stdoutDelta,
+  stderrDelta,
+  stdoutOffset: Math.min(outBuf.length, outStart + p.maxDeltaBytes),
+  stderrOffset: Math.min(errBuf.length, errStart + p.maxDeltaBytes),
+  totalStdoutBytes: outBuf.length,
+  totalStderrBytes: errBuf.length,
+  activeProcesses: procs,
+}));
+'`;
+
+  const execRes = await execInInstabox(
+    { machineId: resolved.machineId, cmd, timeoutSeconds: 15, autoWake: true },
+    ownerUid,
+    ownerEmail,
+  );
+  const line = execRes.stdout.split('\n').find((l) => l.includes(marker));
+  if (line) {
+    try {
+      return {
+        ...(JSON.parse(line.slice(line.indexOf(marker) + marker.length)) as Record<string, unknown>),
+        machineId: execRes.machineId,
+      };
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    ok: false,
+    machineId: execRes.machineId,
+    error: execRes.error || execRes.stderr.trim() || 'Failed to read terminal job status.',
+  };
+}
+
+export async function listInstaboxTerminalJobs(
+  machineRef: string | undefined,
+  ownerUid?: string | null,
+  ownerEmail?: string | null,
+) {
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) {
+    return buildVmAccessRequiredPayload(resolved.error);
+  }
+  const jobsRoot = getTerminalJobsDir(ownerUid);
+  const marker = `__CORTEX_TLIST_${crypto.randomBytes(4).toString('hex')}__:`;
+  const cmd = `node -e '
+const fs = require("fs");
+const path = require("path");
+const { execSync } = require("child_process");
+const root = ${JSON.stringify(jobsRoot)};
+const jobs = [];
+if (fs.existsSync(root)) {
+  for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!d.isDirectory()) continue;
+    const mp = path.join(root, d.name, "meta.json");
+    if (!fs.existsSync(mp)) continue;
+    try {
+      const m = JSON.parse(fs.readFileSync(mp, "utf8"));
+      let alive = false;
+      if (m.pid) { try { process.kill(m.pid, 0); alive = true; } catch {} }
+      if (m.status === "running" && !alive) m.status = m.exitCode === 0 ? "completed" : "failed";
+      jobs.push({
+        jobId: m.jobId,
+        status: m.status,
+        alive,
+        pid: m.pid,
+        cwd: m.cwd,
+        exitCode: m.exitCode,
+        currentCommand: m.currentCommand,
+        executedCount: Array.isArray(m.executedCommands) ? m.executedCommands.length : 0,
+        upcomingCount: Array.isArray(m.upcomingCommands) ? m.upcomingCommands.length : 0,
+        startedAt: m.startedAt,
+        finishedAt: m.finishedAt,
+        elapsedMs: m.elapsedMs,
+      });
+    } catch {}
+  }
+}
+jobs.sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || "")));
+let procs = [];
+try {
+  const rawPs = execSync("ps -eo pid,ppid,pcpu,pmem,etime,comm,args --no-headers | head -n 20", { encoding: "utf8", timeout: 2000 });
+  procs = rawPs.trim().split("\\n").filter(Boolean).slice(0, 15);
+} catch {}
+console.log("${marker}" + JSON.stringify({ ok: true, jobs: jobs.slice(0, 25), activeProcesses: procs }));
+'`;
+
+  const execRes = await execInInstabox(
+    { machineId: resolved.machineId, cmd, timeoutSeconds: 15, autoWake: true },
+    ownerUid,
+    ownerEmail,
+  );
+  const line = execRes.stdout.split('\n').find((l) => l.includes(marker));
+  if (line) {
+    try {
+      return {
+        ...(JSON.parse(line.slice(line.indexOf(marker) + marker.length)) as Record<string, unknown>),
+        machineId: execRes.machineId,
+      };
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    ok: false,
+    machineId: execRes.machineId,
+    jobs: [],
+    error: execRes.error || execRes.stderr.trim() || 'Failed to list VM terminal jobs.',
+  };
+}
+
+export async function stopInstaboxTerminalJob(
+  machineRef: string | undefined,
+  jobId: string,
+  ownerUid?: string | null,
+  ownerEmail?: string | null,
+) {
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
+  if (!resolved.ok || !resolved.machineId) {
+    return buildVmAccessRequiredPayload(resolved.error);
+  }
+  if (!/^term_[a-zA-Z0-9_-]{4,40}$/.test(jobId)) {
+    return { ok: false, error: 'Invalid terminal jobId format.' };
+  }
+  const jobsRoot = getTerminalJobsDir(ownerUid);
+  const marker = `__CORTEX_TSTOP_${crypto.randomBytes(4).toString('hex')}__:`;
+  const cmd = `node -e '
+const fs = require("fs");
+const path = require("path");
+const jobDir = ${JSON.stringify(`${jobsRoot}/${jobId}`)};
+const mp = path.join(jobDir, "meta.json");
+if (!fs.existsSync(mp)) {
+  console.log("${marker}" + JSON.stringify({ ok: false, error: "Terminal job not found." }));
+  process.exit(0);
+}
+const meta = JSON.parse(fs.readFileSync(mp, "utf8"));
+let killed = false;
+if (meta.pid) {
+  try { process.kill(meta.pid, "SIGTERM"); killed = true; } catch {}
+  try { process.kill(meta.pid, "SIGKILL"); killed = true; } catch {}
+}
+meta.status = "stopped";
+meta.finishedAt = new Date().toISOString();
+fs.writeFileSync(mp, JSON.stringify(meta, null, 2), "utf8");
+const outTail = fs.existsSync(path.join(jobDir, "stdout.log")) ? fs.readFileSync(path.join(jobDir, "stdout.log"), "utf8").slice(-8192) : "";
+const errTail = fs.existsSync(path.join(jobDir, "stderr.log")) ? fs.readFileSync(path.join(jobDir, "stderr.log"), "utf8").slice(-8192) : "";
+console.log("${marker}" + JSON.stringify({ ok: true, ...meta, killed, stdoutTail: outTail, stderrTail: errTail }));
+'`;
+
+  const execRes = await execInInstabox(
+    { machineId: resolved.machineId, cmd, timeoutSeconds: 15, autoWake: true },
+    ownerUid,
+    ownerEmail,
+  );
+  const line = execRes.stdout.split('\n').find((l) => l.includes(marker));
+  if (line) {
+    try {
+      return {
+        ...(JSON.parse(line.slice(line.indexOf(marker) + marker.length)) as Record<string, unknown>),
+        machineId: execRes.machineId,
+      };
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    ok: false,
+    machineId: execRes.machineId,
+    error: execRes.error || execRes.stderr.trim() || 'Failed to stop terminal job.',
+  };
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -1020,6 +1632,7 @@ export async function getInstaboxWindowAndCursor(
   machineRef: string | undefined,
   ownerUid?: string | null,
   display?: string,
+  ownerEmail?: string | null,
 ): Promise<InstaboxWindowCursorState> {
   const disp = sanitizeDisplay(display);
   const cmd = [
@@ -1029,7 +1642,7 @@ export async function getInstaboxWindowAndCursor(
     'GEO=$(xdotool getdisplaygeometry 2>/dev/null || true)',
     'printf "WIN=%s\\nLOC=%s\\nGEO=%s\\n" "$WIN" "$LOC" "$GEO"',
   ].join('\n');
-  const res = await execInInstabox({ machineId: machineRef, cmd, timeoutSeconds: 10 }, ownerUid);
+  const res = await execInInstabox({ machineId: machineRef, cmd, timeoutSeconds: 10 }, ownerUid, ownerEmail);
   if (!res.ok) return { activeWindow: null, cursor: null, screen: null };
   const lines = res.stdout.split('\n');
   let activeWindow: string | null = null;
@@ -1068,8 +1681,10 @@ export async function exposeInstaboxDirectVm(
     autoStartDesktop?: boolean;
     viewOnly?: boolean;
     ttlSeconds?: number;
+    ownerEmail?: string | null;
   },
 ) {
+  const ownerEmail = options?.ownerEmail ?? null;
   const waitSeconds =
     typeof options?.waitSeconds === 'number' && Number.isFinite(options.waitSeconds)
       ? Math.max(0, Math.min(15, options.waitSeconds))
@@ -1077,34 +1692,44 @@ export async function exposeInstaboxDirectVm(
   const disp = sanitizeDisplay(options?.display);
   const autoStart = options?.autoStartDesktop !== false;
 
-  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid);
+  const resolved = await resolveInstaboxMachineRef(machineRef, ownerUid, ownerEmail);
   if (!resolved.ok || !resolved.machineId) {
+    const isRestricted = Boolean(resolved.config.restrictedPrivateVm);
     return {
       ok: false,
-      restricted: false,
-      clientNotice: VM_EXPOSURE_CLIENT_NOTICE,
+      restricted: isRestricted,
+      requiresApproval: false,
+      ...(isRestricted
+        ? {
+            authRequiredForPrivateVm: true,
+            requiresUserAction: 'connect_instabox_api' as const,
+            connectPath: '/?view=instabox_vm',
+            clientInstruction: VM_CONNECT_CLIENT_INSTRUCTION,
+          }
+        : {}),
+      clientNotice: isRestricted ? VM_CONNECT_CLIENT_INSTRUCTION : VM_EXPOSURE_CLIENT_NOTICE,
       error: resolved.error || 'Could not resolve an active VM.',
     };
   }
   const machineId = resolved.machineId;
 
   // Ensure VM is awake/running
-  const machineInfo = await getInstaboxMachine(machineId, ownerUid);
+  const machineInfo = await getInstaboxMachine(machineId, ownerUid, ownerEmail);
   const currentState = machineInfo.data?.state?.toLowerCase();
   if (currentState && ['stopped', 'suspended', 'paused', 'sleeping'].includes(currentState)) {
-    await controlInstaboxLifecycle(machineId, 'wake', ownerUid);
+    await controlInstaboxLifecycle(machineId, 'wake', ownerUid, ownerEmail);
   }
 
   // Ensure desktop is installed & running when requested
-  let desktopState = (await controlInstaboxDesktop(machineId, 'status', ownerUid)).data ?? null;
+  let desktopState = (await controlInstaboxDesktop(machineId, 'status', ownerUid, undefined, ownerEmail)).data ?? null;
   if (autoStart && (!desktopState || !desktopState.running)) {
     if (!desktopState?.installed && !desktopState?.installing) {
-      await controlInstaboxDesktop(machineId, 'install', ownerUid);
+      await controlInstaboxDesktop(machineId, 'install', ownerUid, undefined, ownerEmail);
     }
     const started = await controlInstaboxDesktop(machineId, 'start', ownerUid, {
       width: options?.width ?? 1280,
       height: options?.height ?? 800,
-    });
+    }, ownerEmail);
     if (started.data) desktopState = started.data;
   }
 
@@ -1117,10 +1742,11 @@ export async function exposeInstaboxDirectVm(
     createInstaboxDesktopStream(machineId, ownerUid, {
       ttlSeconds: options?.ttlSeconds ?? 3600,
       viewOnly: Boolean(options?.viewOnly),
+      ownerEmail,
     }),
-    captureInstaboxScreenshot(machineId, ownerUid, disp),
-    getInstaboxWindowAndCursor(machineId, ownerUid, disp),
-    listInstaboxPorts(machineId, ownerUid),
+    captureInstaboxScreenshot(machineId, ownerUid, disp, ownerEmail),
+    getInstaboxWindowAndCursor(machineId, ownerUid, disp, ownerEmail),
+    listInstaboxPorts(machineId, ownerUid, ownerEmail),
   ]);
 
   const basePayload: Record<string, unknown> = {
@@ -1149,6 +1775,9 @@ export async function exposeInstaboxDirectVm(
       'right_click',
       'move',
       'drag',
+      'click_and_move',
+      'mouse_down',
+      'mouse_up',
       'scroll_vertical',
       'scroll_horizontal',
       'type',
@@ -1168,6 +1797,7 @@ export async function exposeInstaboxDirectVm(
   if (shotRes.ok && shotRes.base64) {
     return {
       ...basePayload,
+      ok: true as const,
       mimeType: 'image/png' as const,
       base64: shotRes.base64,
       sizeBytes: shotRes.sizeBytes,
@@ -1178,6 +1808,7 @@ export async function exposeInstaboxDirectVm(
 
   return {
     ...basePayload,
+    ok: true as const,
     screenshotWarning: shotRes.error || 'Desktop screenshot unavailable yet; retry vm_screenshot after a few seconds.',
   };
 }
@@ -1194,8 +1825,10 @@ export async function runInstaboxActionAndVerify(
   options?: {
     settleMs?: number;
     verify?: boolean;
+    ownerEmail?: string | null;
   },
 ) {
+  const ownerEmail = options?.ownerEmail ?? null;
   const disp = sanitizeDisplay(actionInput.display);
   const verify = options?.verify !== false;
   const settleMs =
@@ -1209,8 +1842,8 @@ export async function runInstaboxActionAndVerify(
 
   if (verify) {
     const [beforeShot, bState] = await Promise.all([
-      captureInstaboxScreenshot(machineRef, ownerUid, disp),
-      getInstaboxWindowAndCursor(machineRef, ownerUid, disp),
+      captureInstaboxScreenshot(machineRef, ownerUid, disp, ownerEmail),
+      getInstaboxWindowAndCursor(machineRef, ownerUid, disp, ownerEmail),
     ]);
     if (beforeShot.ok && beforeShot.base64) {
       beforeHash = sha256Base64(beforeShot.base64);
@@ -1219,7 +1852,7 @@ export async function runInstaboxActionAndVerify(
     beforeState = bState;
   }
 
-  const actionRes = await runInstaboxComputerAction(machineRef, actionInput, ownerUid);
+  const actionRes = await runInstaboxComputerAction(machineRef, actionInput, ownerUid, ownerEmail);
   if (!actionRes.ok) {
     return {
       ok: false,
@@ -1237,8 +1870,8 @@ export async function runInstaboxActionAndVerify(
   }
 
   const [afterShot, afterState] = await Promise.all([
-    captureInstaboxScreenshot(machineRef, ownerUid, disp),
-    getInstaboxWindowAndCursor(machineRef, ownerUid, disp),
+    captureInstaboxScreenshot(machineRef, ownerUid, disp, ownerEmail),
+    getInstaboxWindowAndCursor(machineRef, ownerUid, disp, ownerEmail),
   ]);
 
   const afterHash = afterShot.ok && afterShot.base64 ? sha256Base64(afterShot.base64) : null;

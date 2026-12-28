@@ -365,7 +365,7 @@ export async function handleBrowserWorkerTool(
   toolName: string,
   args: Record<string, unknown>,
   ownerUid: string | null,
-  options?: { skipRemoteRedirect?: boolean },
+  options?: { skipRemoteRedirect?: boolean; ownerEmail?: string | null },
 ): Promise<{ ok: boolean; data: Record<string, unknown>; summary: string }> {
   // Enforce URL safety whenever a URL argument is provided
   if (typeof args['url'] === 'string' && args['url'].trim()) {
@@ -439,9 +439,9 @@ export async function handleBrowserWorkerTool(
     }
   }
 
-  // 2. User's connected InstaBox VM Chromium (priority when personal/workspace VM key is configured)
-  if (isVmBrowserAvailable(ownerUid)) {
-    return runVmChromiumTool(toolName, args, ownerUid);
+  // 2. User's connected InstaBox VM Chromium (priority when personal/allowlisted VM key is configured)
+  if (isVmBrowserAvailable(ownerUid, options?.ownerEmail)) {
+    return runVmChromiumTool(toolName, args, ownerUid, options?.ownerEmail);
   }
 
   // 3. Built-in REAL Playwright + Chromium engine (runs locally when no VM is connected)

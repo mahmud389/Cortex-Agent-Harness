@@ -103,104 +103,92 @@ export function resolveStudioIdentity(
   };
 }
 
+export const DEFAULT_ALLOWED_VM_EMAILS = [
+  'tm702384@gmail.com',
+  'mahmudnil48@gmail.com',
+] as const;
+
+export const VM_CONNECT_REQUIRED_MESSAGE =
+  'Access to the owner private VM is restricted. Connect your personal InstaBox API key (ibk_...) in Cortex → VM Studio or MCP Catalog to unlock your own dedicated cloud VM, Chromium browser, and terminal tools.';
+
+export function getAllowedVmEmails(): string[] {
+  const allowedEmailsRaw = process.env['INSTABOX_ALLOWED_EMAILS']?.trim() || '';
+  if (!allowedEmailsRaw) {
+    return [...DEFAULT_ALLOWED_VM_EMAILS];
+  }
+  const parsed = allowedEmailsRaw
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return Array.from(new Set([...DEFAULT_ALLOWED_VM_EMAILS, ...parsed]));
+}
+
+export function isEmailAllowlistedForSharedVm(email?: string | null): boolean {
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  if (!clean) return false;
+  return getAllowedVmEmails().includes(clean);
+}
+
 /**
  * Per-user VM access control:
  * 1. If the user has saved their own per-user INSTABOX_API_KEY in owner-only storage, they are authorized
- *    to use their own key & isolated workspace.
- * 2. Otherwise, for the server-level INSTABOX_API_KEY env var:
- *    - Checks INSTABOX_OWNER_UID / INSTABOX_ALLOWED_EMAILS if configured.
- *    - If neither allowlist env var is configured, claims ownership atomically for the first verified
- *      signed-in user and rejects any different user with HTTP 403 Forbidden.
+ *    to use their own key & isolated VM/workspace.
+ * 2. Otherwise, for the server-level INSTABOX_API_KEY (jolly-breeze owner VM):
+ *    - Strictly allows only explicit owner accounts (`tm702384@gmail.com`, `mahmudnil48@gmail.com`,
+ *      plus any additional emails in INSTABOX_ALLOWED_EMAILS or UID in INSTABOX_OWNER_UID).
+ *    - Rejects every other account with instructions to connect their own personal InstaBox API key.
  */
 export function authorizeVmAccess(identity: StudioIdentity | null): StudioVmAuthorization {
+  const hasSharedEnvKey = Boolean(process.env['INSTABOX_API_KEY']?.trim());
   if (!identity) {
     return {
       authorized: false,
       accessScope: 'none',
       hasPersonalKey: false,
-      hasSharedEnvKey: Boolean(process.env['INSTABOX_API_KEY']?.trim()),
-      claimedOwnerUid: globalSec.__cortexStudioVmOwner?.uid ?? null,
-      claimedOwnerEmail: globalSec.__cortexStudioVmOwner?.email ?? null,
+      hasSharedEnvKey,
+      claimedOwnerUid: null,
+      claimedOwnerEmail: DEFAULT_ALLOWED_VM_EMAILS[0],
       reason: 'Sign in with your authorized Google / Cortex OAuth account before accessing a VM.',
     };
   }
 
   const personalKey = getCatalogProviderSecret(identity.uid, 'instabox')?.trim() || '';
-  const sharedEnvKey = process.env['INSTABOX_API_KEY']?.trim() || '';
-
   if (personalKey) {
     return {
       authorized: true,
       accessScope: 'personal_key',
       hasPersonalKey: true,
-      hasSharedEnvKey: Boolean(sharedEnvKey),
-      claimedOwnerUid: globalSec.__cortexStudioVmOwner?.uid ?? null,
-      claimedOwnerEmail: globalSec.__cortexStudioVmOwner?.email ?? null,
-    };
-  }
-
-  if (!sharedEnvKey) {
-    // Allow routes to return honest unconfigured setup state with inline BYOK key prompt
-    return {
-      authorized: true,
-      accessScope: 'none',
-      hasPersonalKey: false,
-      hasSharedEnvKey: false,
-      claimedOwnerUid: globalSec.__cortexStudioVmOwner?.uid ?? null,
-      claimedOwnerEmail: globalSec.__cortexStudioVmOwner?.email ?? null,
-      reason:
-        'Connect your personal InstaBox API key (ibk_...) to launch workspaces, Python Sandbox, Browser Lab, and Cortex Studio on your own VM.',
+      hasSharedEnvKey,
+      claimedOwnerUid: null,
+      claimedOwnerEmail: identity.email,
     };
   }
 
   const ownerUidEnv = process.env['INSTABOX_OWNER_UID']?.trim() || '';
-  const allowedEmailsRaw = process.env['INSTABOX_ALLOWED_EMAILS']?.trim() || '';
-  const allowedEmails = allowedEmailsRaw
-    .split(',')
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
+  const allowedEmails = getAllowedVmEmails();
+  const uidOk = Boolean(ownerUidEnv && identity.uid === ownerUidEnv);
+  const emailOk = isEmailAllowlistedForSharedVm(identity.email);
 
-  if (ownerUidEnv || allowedEmails.length > 0) {
-    const uidOk = Boolean(ownerUidEnv && identity.uid === ownerUidEnv);
-    const emailOk = Boolean(identity.email && allowedEmails.includes(identity.email.toLowerCase()));
-    if (uidOk || emailOk) {
+  if (uidOk || emailOk) {
+    if (!hasSharedEnvKey) {
       return {
-        authorized: true,
-        accessScope: 'allowlist',
+        authorized: false,
+        accessScope: 'none',
         hasPersonalKey: false,
-        hasSharedEnvKey: true,
+        hasSharedEnvKey: false,
         claimedOwnerUid: ownerUidEnv || null,
         claimedOwnerEmail: allowedEmails[0] || null,
+        reason: VM_CONNECT_REQUIRED_MESSAGE,
       };
     }
     return {
-      authorized: false,
-      accessScope: 'none',
+      authorized: true,
+      accessScope: 'allowlist',
       hasPersonalKey: false,
       hasSharedEnvKey: true,
       claimedOwnerUid: ownerUidEnv || null,
-      claimedOwnerEmail: allowedEmails[0] || null,
-      reason:
-        'Your account is not authorized to use this shared VM. Add your own INSTABOX_API_KEY in MCP Hub or ask the owner to add your email to INSTABOX_ALLOWED_EMAILS.',
-    };
-  }
-
-  // Atomic single-owner claim when INSTABOX_ALLOWED_EMAILS is unset
-  if (!globalSec.__cortexStudioVmOwner) {
-    globalSec.__cortexStudioVmOwner = {
-      uid: identity.uid,
-      email: identity.email,
-      claimedAt: new Date().toISOString(),
-    };
-  }
-  if (globalSec.__cortexStudioVmOwner.uid === identity.uid) {
-    return {
-      authorized: true,
-      accessScope: 'owner_claim',
-      hasPersonalKey: false,
-      hasSharedEnvKey: true,
-      claimedOwnerUid: globalSec.__cortexStudioVmOwner.uid,
-      claimedOwnerEmail: globalSec.__cortexStudioVmOwner.email,
+      claimedOwnerEmail: identity.email || allowedEmails[0] || null,
     };
   }
 
@@ -208,11 +196,10 @@ export function authorizeVmAccess(identity: StudioIdentity | null): StudioVmAuth
     authorized: false,
     accessScope: 'none',
     hasPersonalKey: false,
-    hasSharedEnvKey: true,
-    claimedOwnerUid: globalSec.__cortexStudioVmOwner.uid,
-    claimedOwnerEmail: globalSec.__cortexStudioVmOwner.email,
-    reason:
-      'This shared VM is bound to its primary owner. Add your own personal INSTABOX_API_KEY in MCP Hub → InstaBox Cloud VM to use your own isolated VM.',
+    hasSharedEnvKey,
+    claimedOwnerUid: ownerUidEnv || null,
+    claimedOwnerEmail: allowedEmails[0] || null,
+    reason: VM_CONNECT_REQUIRED_MESSAGE,
   };
 }
 

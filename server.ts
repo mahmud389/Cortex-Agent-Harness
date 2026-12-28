@@ -73,7 +73,7 @@ import {
 import { handleSandboxRoute } from './server/sandboxRoutes.ts';
 import { handleInstaboxRoute } from './server/instaboxRoutes.ts';
 import { handleStudioRoute } from './server/studioRoutes.ts';
-import { hydrateInstaboxSecretFromFirestore } from './server/instaboxClient.ts';
+import { hydrateInstaboxSecretFromFirestore, registerInstaboxUserEmail } from './server/instaboxClient.ts';
 import { BROWSER_WORKER_TOOLS, handleBrowserWorkerTool } from './server/browserWorker.ts';
 import { runAiPlaygroundStream, validateAiProviderKey } from './server/aiPlaygroundRoutes.ts';
 import { handleUipcRoute } from './server/uipcRoutes.ts';
@@ -938,12 +938,15 @@ app.post('/api/browser/execute', async (req, res) => {
         : {};
     const ownerUid =
       firebaseUser?.uid ?? (typeof body['owner_uid'] === 'string' ? body['owner_uid'] : null);
+    const ownerEmail = firebaseUser?.email ?? null;
+    registerInstaboxUserEmail(ownerUid, ownerEmail);
     if (!tool || !BROWSER_WORKER_TOOLS.has(tool)) {
       res.status(400).json({ ok: false, error: `Unknown browser tool "${tool}".` });
       return;
     }
     const outcome = await handleBrowserWorkerTool(tool, args, ownerUid, {
       skipRemoteRedirect: true,
+      ownerEmail,
     });
     res.status(outcome.ok ? 200 : 502).json(outcome);
   } catch (err) {
@@ -1132,6 +1135,7 @@ app.post('/api/ai/chat', async (req, res) => {
       : bearerMeta?.ownerUid
         ? { uid: bearerMeta.ownerUid, email: bearerMeta.ownerEmail ?? null, name: null, emailVerified: true }
         : null);
+  registerInstaboxUserEmail(resolvedUser?.uid ?? null, resolvedUser?.email ?? null);
   const body =
     req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
       ? (req.body as Record<string, unknown>)

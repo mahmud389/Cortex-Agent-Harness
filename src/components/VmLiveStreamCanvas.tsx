@@ -47,7 +47,9 @@ export function VmLiveStreamCanvas({
   const [desktopTitle, setDesktopTitle] = useState<string>('Linux VM Desktop');
   const [attempt, setAttempt] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [showTrackpad, setShowTrackpad] = useState(false);
+  const [showTrackpad, setShowTrackpad] = useState(() =>
+    typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(pointer: coarse)').matches) : false,
+  );
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [isTextCursor, setIsTextCursor] = useState(false);
   const mobileInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -69,6 +71,8 @@ export function VmLiveStreamCanvas({
     active: false,
   });
   const [fbSize, setFbSize] = useState<{ w: number; h: number }>({ w: 1280, h: 800 });
+  const [dragHolding, setDragHolding] = useState(false);
+  const dragHoldRef = useRef(false);
   const vmCursorRef = useRef(vmCursor);
   vmCursorRef.current = vmCursor;
 
@@ -454,10 +458,21 @@ export function VmLiveStreamCanvas({
 
   const handlePadMove = (x: number, y: number) => {
     syncCursorOverlay(x, y, true);
-    sendFbPointer(x, y, 0);
+    sendFbPointer(x, y, dragHoldRef.current ? 1 : 0);
+  };
+
+  const handleDragChange = (active: boolean, x: number, y: number) => {
+    dragHoldRef.current = active;
+    setDragHolding(active);
+    syncCursorOverlay(x, y, true);
+    sendFbPointer(x, y, active ? 1 : 0);
   };
 
   const handlePadClick = (x: number, y: number, button: 1 | 2 | 4, doubleClick = false) => {
+    if (dragHoldRef.current) {
+      dragHoldRef.current = false;
+      setDragHolding(false);
+    }
     syncCursorOverlay(x, y, true);
     sendFbPointer(x, y, button);
     window.setTimeout(() => sendFbPointer(x, y, 0), 40);
@@ -624,6 +639,16 @@ export function VmLiveStreamCanvas({
     return false;
   }, [focusMobileKeyboard, keyboardOpen]);
 
+  const handleSendText = useCallback(
+    (text: string) => {
+      if (!text) return;
+      for (const ch of Array.from(text)) {
+        sendUnicodeChar(ch);
+      }
+    },
+    [sendUnicodeChar],
+  );
+
   const handlePadKey = (
     keysym: number,
     code: string,
@@ -646,8 +671,75 @@ export function VmLiveStreamCanvas({
       ref={wrapperRef}
       className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-[#050505] overflow-hidden flex flex-col"
     >
-      {/* Live Stream Header Bar */}
-      <div className="px-3 py-2 border-b border-neutral-800 bg-[#0d0d0d] flex flex-wrap items-center justify-between gap-2 text-[12px]">
+      {/* Mobile Phone Header Bar (< 768px): sleek 46px strip + 44px thumb actions */}
+      <div className="flex md:hidden px-2.5 py-1.5 border-b border-neutral-800 bg-[#0d0d0d] items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 font-mono text-[11.5px] text-neutral-200">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              status === 'connected'
+                ? 'bg-emerald-400'
+                : status === 'connecting' || status === 'reconnecting'
+                  ? 'bg-amber-400 animate-pulse'
+                  : 'bg-red-400'
+            }`}
+          />
+          <span className="font-medium text-white truncate">{desktopTitle}</span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={toggleMobileKeyboard}
+            className={`h-9 min-w-[40px] px-2 rounded border text-[11px] flex items-center justify-center gap-1 cursor-pointer ${
+              keyboardOpen
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                : isTextCursor
+                  ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                  : 'border-neutral-700 text-neutral-200'
+            }`}
+            title="Toggle Phone Keyboard"
+          >
+            <Keyboard size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTrackpad((v) => !v)}
+            className={`h-9 px-2.5 rounded border text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer ${
+              showTrackpad
+                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                : 'border-neutral-700 text-neutral-200'
+            }`}
+          >
+            <MousePointer2 size={13} />
+            <span>{showTrackpad ? 'Hide' : 'Cockpit'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (onRefreshStream && (status === 'error' || status === 'disconnected')) {
+                onRefreshStream();
+              } else {
+                setAttempt((a) => a + 1);
+              }
+            }}
+            className="h-9 min-w-[36px] px-2 rounded border border-neutral-700 text-neutral-200 flex items-center justify-center cursor-pointer"
+            title="Reconnect Stream"
+          >
+            <RefreshCw size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="h-9 min-w-[36px] px-2 rounded border border-neutral-700 text-neutral-200 flex items-center justify-center cursor-pointer"
+            title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          >
+            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          </button>
+        </div>
+      </div>
+
+      {/* Computer & Tablet Header Bar (>= 768px) */}
+      <div className="hidden md:flex px-3 py-2 border-b border-neutral-800 bg-[#0d0d0d] flex-wrap items-center justify-between gap-2 text-[12px]">
         <div className="flex items-center gap-2 text-neutral-200 font-mono">
           <span
             className={`w-2 h-2 rounded-full ${
@@ -669,7 +761,7 @@ export function VmLiveStreamCanvas({
                   : 'Disconnected'}
           </span>
           {expiresAt && (
-            <span className="hidden md:inline text-[11px] text-neutral-500">
+            <span className="hidden lg:inline text-[11px] text-neutral-500">
               · expires {new Date(expiresAt).toLocaleTimeString()}
             </span>
           )}
@@ -697,7 +789,7 @@ export function VmLiveStreamCanvas({
                   ? 'border-sky-400 bg-sky-500/15 text-sky-200'
                   : 'border-neutral-700 text-neutral-200 hover:border-neutral-500'
             }`}
-            title="Toggle phone keyboard for VM typing"
+            title="Toggle soft keyboard bridge for VM typing"
           >
             <Keyboard size={12} />
             <span>{keyboardOpen ? 'Hide KB' : 'Keyboard'}</span>
@@ -772,7 +864,7 @@ export function VmLiveStreamCanvas({
         ref={stageRef}
         className={`relative w-full bg-[#050505] overflow-hidden ${
           status === 'connected' ? 'vm-stage-cursor-none' : ''
-        } ${isFullscreen ? 'flex-1 h-full' : 'h-[360px] sm:h-[540px]'}`}
+        } ${isFullscreen ? 'flex-1 h-full' : 'h-[42vh] min-h-[240px] max-h-[400px] md:h-[560px] md:max-h-none'}`}
         onPointerEnter={(e) => {
           if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
         }}
@@ -845,6 +937,16 @@ export function VmLiveStreamCanvas({
                 filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.9))',
               }}
             >
+              {dragHolding && (
+                <circle
+                  cx="0"
+                  cy="0"
+                  r="6"
+                  fill="rgba(52, 211, 153, 0.25)"
+                  stroke="#34D399"
+                  strokeWidth="1.5"
+                />
+              )}
               <path
                 d="M0 0L14.5 7.6L7.6 9.3L5.1 16L0 0Z"
                 fill="#FFFFFF"
@@ -879,13 +981,22 @@ export function VmLiveStreamCanvas({
 
       <VirtualTrackpadOverlay
         visible={showTrackpad}
-        onClose={() => setShowTrackpad(false)}
+        onClose={() => {
+          if (dragHoldRef.current) {
+            handleDragChange(false, vmCursorRef.current.fbX, vmCursorRef.current.fbY);
+          }
+          setShowTrackpad(false);
+        }}
         width={fbSize.w}
         height={fbSize.h}
         cursor={{ x: vmCursor.fbX, y: vmCursor.fbY }}
         keyboardOpen={keyboardOpen}
         isTextCursor={isTextCursor}
         onToggleKeyboard={toggleMobileKeyboard}
+        onSendText={handleSendText}
+        onCtrlAltDel={() => rfbRef.current?.sendCtrlAltDel()}
+        dragging={dragHolding}
+        onDragChange={handleDragChange}
         onMove={handlePadMove}
         onClick={(x, y, button, doubleClick) => {
           handlePadClick(x, y, button, doubleClick);

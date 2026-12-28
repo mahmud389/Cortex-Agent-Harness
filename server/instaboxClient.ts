@@ -685,7 +685,39 @@ export async function controlInstaboxDesktop(
     `/v1/machines/${encodeURIComponent(resolved.machineId)}/desktop`,
     { method: 'POST', body, timeoutMs: action === 'install' ? 60_000 : 25_000 },
   );
+  if (res.ok && action === 'start') {
+    await ensureInstaboxX11Health(resolved.machineId, ownerUid, undefined, ownerEmail).catch(() => {});
+  }
   return { ...res, machineId: resolved.machineId };
+}
+
+/**
+ * Prevents two real Xvnc + Chromium 154 bugs seen on live InstaBox desktops:
+ * 1) xfwm4 compositing leaves Depth-32 popup/context/dropdown menus (_NET_WM_BYPASS_COMPOSITOR=2) invisible.
+ * 2) Dropped keyup events can latch Shift_L/Ctrl/Alt down in X11, turning normal clicks into Shift+Clicks.
+ */
+export async function ensureInstaboxX11Health(
+  machineRef: string | undefined,
+  ownerUid?: string | null,
+  display?: string,
+  ownerEmail?: string | null,
+): Promise<void> {
+  const disp = sanitizeDisplay(display || ':1');
+  const script = [
+    `export DISPLAY="${disp}"`,
+    'if command -v xfconf-query >/dev/null 2>&1; then',
+    '  CUR=$(xfconf-query -c xfwm4 -p /general/use_compositing 2>/dev/null || true)',
+    '  if [ "$CUR" = "true" ]; then xfconf-query -c xfwm4 -p /general/use_compositing -s false 2>/dev/null || true; fi',
+    'fi',
+    'if command -v xdotool >/dev/null 2>&1; then',
+    '  xdotool keyup Shift_L Shift_R Control_L Control_R Alt_L Alt_R Super_L Super_R 2>/dev/null || true',
+    'fi',
+  ].join('\n');
+  await execInInstabox(
+    { machineId: machineRef, cmd: script, timeoutSeconds: 10, autoWake: false },
+    ownerUid,
+    ownerEmail,
+  );
 }
 
 export interface InstaboxDesktopStreamInfo {
@@ -718,6 +750,9 @@ export async function createInstaboxDesktopStream(
   if (!res.ok || !res.data?.url) {
     return { ...res, machineId: resolved.machineId };
   }
+
+  // Ensure xfwm4 compositing is off and no modifier key (e.g. Shift_L) is latched down in Xvnc
+  await ensureInstaboxX11Health(resolved.machineId, ownerUid, undefined, options?.ownerEmail).catch(() => {});
 
   let token: string | undefined;
   try {

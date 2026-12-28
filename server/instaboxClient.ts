@@ -922,17 +922,17 @@ export async function runInstaboxComputerAction(
       break;
     case 'click': {
       const b = btnMap[actionInput.button || 'left'];
-      script = `xdotool mousemove -- ${x} ${y} click ${b}`;
+      script = `xdotool mousemove --sync -- ${x} ${y} && sleep 0.025 && xdotool click --clearmodifiers --delay 60 ${b}`;
       break;
     }
     case 'double_click':
-      script = `xdotool mousemove -- ${x} ${y} click --repeat 2 --delay 80 1`;
+      script = `xdotool mousemove --sync -- ${x} ${y} && sleep 0.025 && xdotool click --clearmodifiers --repeat 2 --delay 80 1`;
       break;
     case 'triple_click':
-      script = `xdotool mousemove -- ${x} ${y} click --repeat 3 --delay 70 1`;
+      script = `xdotool mousemove --sync -- ${x} ${y} && sleep 0.025 && xdotool click --clearmodifiers --repeat 3 --delay 70 1`;
       break;
     case 'right_click':
-      script = `xdotool mousemove -- ${x} ${y} click 3`;
+      script = `xdotool mousemove --sync -- ${x} ${y} && sleep 0.025 && xdotool click --clearmodifiers --delay 60 3`;
       break;
     case 'drag':
     case 'click_and_move': {

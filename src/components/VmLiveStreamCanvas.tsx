@@ -75,9 +75,24 @@ export function VmLiveStreamCanvas({
   const dragHoldRef = useRef(false);
   const vmCursorRef = useRef(vmCursor);
   vmCursorRef.current = vmCursor;
+  const clickTimersRef = useRef<number[]>([]);
+  const directTouchRef = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    fbX: number;
+    fbY: number;
+    time: number;
+    moved: boolean;
+    longPressed: boolean;
+  } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const lastDirectTouchAtRef = useRef<number>(0);
 
   type RfbInternal = {
     _rfbConnectionState?: string;
+    _mouseButtonMask?: number;
+    _mousePos?: { x: number; y: number };
     _canvas?: HTMLCanvasElement;
     _display?: {
       _fbWidth?: number;
@@ -327,13 +342,35 @@ export function VmLiveStreamCanvas({
         if (cancelled) return;
         setStatus('connected');
         setErrorDetail(null);
-        // Seed framebuffer size and center cursor on the actual rendered canvas
+        // Clear any previously stuck X11 mouse button or modifier keys upon joining the stream
         window.requestAnimationFrame(() => {
           if (cancelled) return;
+          const wire = getRfbWire();
           const m = getViewportMetrics();
+          const initX = m ? Math.round(m.fbW / 2) : 640;
+          const initY = m ? Math.round(m.fbH / 2) : 400;
+          if (wire) {
+            wire._mouseButtonMask = 0;
+            if (wire._sock?.sQpush8 && wire._sock?.sQpush16 && wire._sock?.flush) {
+              wire._sock.sQpush8(5);
+              wire._sock.sQpush8(0);
+              wire._sock.sQpush16(initX);
+              wire._sock.sQpush16(initY);
+              wire._sock.flush();
+            }
+            if (wire.sendKey) {
+              wire.sendKey(0xffe3, 'ControlLeft', false);
+              wire.sendKey(0xffe4, 'ControlRight', false);
+              wire.sendKey(0xffe9, 'AltLeft', false);
+              wire.sendKey(0xffea, 'AltRight', false);
+              wire.sendKey(0xffe1, 'ShiftLeft', false);
+              wire.sendKey(0xffe2, 'ShiftRight', false);
+              wire.sendKey(0xffeb, 'MetaLeft', false);
+            }
+          }
           if (m) {
             setFbSize({ w: m.fbW, h: m.fbH });
-            syncCursorOverlay(Math.round(m.fbW / 2), Math.round(m.fbH / 2), false);
+            syncCursorOverlay(initX, initY, false);
           }
         });
       };
@@ -406,6 +443,17 @@ export function VmLiveStreamCanvas({
       const maxH = m ? m.fbH : fbSize.h;
       const clampedX = Math.max(0, Math.min(maxW - 1, Math.round(fbX)));
       const clampedY = Math.max(0, Math.min(maxH - 1, Math.round(fbY)));
+      const cleanMask = mask & 0x7f;
+
+      // Keep noVNC's internal button/position state strictly synced so mouse moves
+      // never re-send a stale/stuck button-down mask to X11.
+      rfb._mouseButtonMask = cleanMask;
+      if (m) {
+        rfb._mousePos = {
+          x: (clampedX - m.vpX) * m.scale,
+          y: (clampedY - m.vpY) * m.scale,
+        };
+      }
 
       // Send exact RFB PointerEvent (msg type 5) in raw framebuffer pixels so
       // zero scale/letterbox/rounding error can ever occur.
@@ -417,7 +465,7 @@ export function VmLiveStreamCanvas({
         typeof sock.flush === 'function'
       ) {
         sock.sQpush8(5);
-        sock.sQpush8(mask & 0x7f);
+        sock.sQpush8(cleanMask);
         sock.sQpush16(clampedX);
         sock.sQpush16(clampedY);
         sock.flush();
@@ -428,19 +476,18 @@ export function VmLiveStreamCanvas({
       if (m) {
         const cssX = (clampedX - m.vpX) * m.scale;
         const cssY = (clampedY - m.vpY) * m.scale;
-        rfb._sendMouse?.(cssX, cssY, mask);
+        rfb._sendMouse?.(cssX, cssY, cleanMask);
       } else {
-        rfb._sendMouse?.(clampedX, clampedY, mask);
+        rfb._sendMouse?.(clampedX, clampedY, cleanMask);
       }
     },
     [fbSize.h, fbSize.w, getRfbWire, getViewportMetrics, viewOnly],
   );
 
-  const updateCursorFromClient = useCallback(
+  const clientToFb = useCallback(
     (clientX: number, clientY: number) => {
       const m = getViewportMetrics();
-      if (!m) return;
-      // Map pointer strictly against the REAL rendered <canvas> rect (excluding letterbox bars)
+      if (!m) return null;
       const relX = clientX - m.canvasRect.left;
       const relY = clientY - m.canvasRect.top;
       const fbX = Math.max(
@@ -451,9 +498,62 @@ export function VmLiveStreamCanvas({
         0,
         Math.min(m.fbH - 1, Math.round(m.vpY + (relY / m.canvasRect.height) * m.vpH)),
       );
-      syncCursorOverlay(fbX, fbY, true);
+      return { fbX, fbY };
     },
-    [getViewportMetrics, syncCursorOverlay],
+    [getViewportMetrics],
+  );
+
+  const releaseAllPointerAndMods = useCallback(() => {
+    for (const id of clickTimersRef.current) window.clearTimeout(id);
+    clickTimersRef.current = [];
+    if (dragHoldRef.current) {
+      dragHoldRef.current = false;
+      setDragHolding(false);
+    }
+    const cur = vmCursorRef.current;
+    sendFbPointer(cur.fbX, cur.fbY, 0);
+    const rfb = getRfbWire();
+    if (rfb?.sendKey) {
+      rfb.sendKey(0xffe3, 'ControlLeft', false);
+      rfb.sendKey(0xffe4, 'ControlRight', false);
+      rfb.sendKey(0xffe9, 'AltLeft', false);
+      rfb.sendKey(0xffea, 'AltRight', false);
+      rfb.sendKey(0xffe1, 'ShiftLeft', false);
+      rfb.sendKey(0xffe2, 'ShiftRight', false);
+      rfb.sendKey(0xffeb, 'MetaLeft', false);
+    }
+  }, [getRfbWire, sendFbPointer]);
+
+  useEffect(() => {
+    const onBlur = () => {
+      if (status === 'connected') releaseAllPointerAndMods();
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden' && status === 'connected') {
+        releaseAllPointerAndMods();
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVis);
+      for (const id of clickTimersRef.current) window.clearTimeout(id);
+      clickTimersRef.current = [];
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    };
+  }, [releaseAllPointerAndMods, status]);
+
+  const updateCursorFromClient = useCallback(
+    (clientX: number, clientY: number) => {
+      const pt = clientToFb(clientX, clientY);
+      if (!pt) return;
+      syncCursorOverlay(pt.fbX, pt.fbY, true);
+    },
+    [clientToFb, syncCursorOverlay],
   );
 
   const handlePadMove = (x: number, y: number) => {
@@ -465,24 +565,36 @@ export function VmLiveStreamCanvas({
     dragHoldRef.current = active;
     setDragHolding(active);
     syncCursorOverlay(x, y, true);
-    sendFbPointer(x, y, active ? 1 : 0);
+    if (active) {
+      sendFbPointer(x, y, 0);
+      const t = window.setTimeout(() => sendFbPointer(x, y, 1), 16);
+      clickTimersRef.current.push(t);
+    } else {
+      sendFbPointer(x, y, 0);
+    }
   };
 
-  const handlePadClick = (x: number, y: number, button: 1 | 2 | 4, doubleClick = false) => {
-    if (dragHoldRef.current) {
-      dragHoldRef.current = false;
-      setDragHolding(false);
-    }
-    syncCursorOverlay(x, y, true);
-    sendFbPointer(x, y, button);
-    window.setTimeout(() => sendFbPointer(x, y, 0), 40);
-    if (doubleClick) {
-      window.setTimeout(() => {
-        sendFbPointer(x, y, button);
-        window.setTimeout(() => sendFbPointer(x, y, 0), 40);
-      }, 110);
-    }
-  };
+  const handlePadClick = useCallback(
+    (x: number, y: number, button: 1 | 2 | 4, doubleClick = false) => {
+      if (dragHoldRef.current) {
+        dragHoldRef.current = false;
+        setDragHolding(false);
+      }
+      syncCursorOverlay(x, y, true);
+      // Always emit a clean hover/move (mask=0) before pressing down so X11/Chromium
+      // fires pointerover/mouseenter/mousedown on the exact target (e.g. Google Next / account rows).
+      sendFbPointer(x, y, 0);
+      const tDown = window.setTimeout(() => sendFbPointer(x, y, button), 16);
+      const tUp = window.setTimeout(() => sendFbPointer(x, y, 0), 92);
+      clickTimersRef.current.push(tDown, tUp);
+      if (doubleClick) {
+        const tDown2 = window.setTimeout(() => sendFbPointer(x, y, button), 165);
+        const tUp2 = window.setTimeout(() => sendFbPointer(x, y, 0), 235);
+        clickTimersRef.current.push(tDown2, tUp2);
+      }
+    },
+    [sendFbPointer, syncCursorOverlay],
+  );
 
   const handlePadScroll = (x: number, y: number, deltaY: number, deltaX = 0) => {
     syncCursorOverlay(x, y, true);
@@ -816,6 +928,15 @@ export function VmLiveStreamCanvas({
           </button>
           <button
             type="button"
+            onClick={releaseAllPointerAndMods}
+            disabled={status !== 'connected'}
+            className="h-7 px-2 rounded border border-neutral-700 text-neutral-200 hover:border-neutral-500 disabled:opacity-40 text-[11px] font-mono cursor-pointer"
+            title="Release any stuck mouse buttons or Ctrl/Alt/Shift keys in the VM"
+          >
+            Reset Mouse
+          </button>
+          <button
+            type="button"
             onClick={() => {
               if (onRefreshStream && (status === 'error' || status === 'disconnected')) {
                 onRefreshStream();
@@ -862,17 +983,109 @@ export function VmLiveStreamCanvas({
       {/* Interactive noVNC Canvas Stage */}
       <div
         ref={stageRef}
-        className={`relative w-full bg-[#050505] overflow-hidden ${
+        className={`relative w-full bg-[#050505] overflow-hidden touch-none ${
           status === 'connected' ? 'vm-stage-cursor-none' : ''
         } ${isFullscreen ? 'flex-1 h-full' : 'h-[42vh] min-h-[240px] max-h-[400px] md:h-[560px] md:max-h-none'}`}
+        onContextMenu={(e) => {
+          // Keep right-clicks strictly inside the VM (prevent host browser context menu overlay)
+          e.preventDefault();
+        }}
+        onMouseDownCapture={(e) => {
+          // Prevent synthesized browser mousedown right after a direct touch tap/long-press
+          // from firing a duplicate click or clobbering _mouseButtonMask.
+          if (Date.now() - lastDirectTouchAtRef.current < 600) {
+            e.stopPropagation();
+          }
+        }}
+        onMouseUpCapture={(e) => {
+          if (Date.now() - lastDirectTouchAtRef.current < 600) {
+            e.stopPropagation();
+          }
+        }}
         onPointerEnter={(e) => {
           if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
         }}
         onPointerMove={(e) => {
-          if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
+          if (status !== 'connected') return;
+          updateCursorFromClient(e.clientX, e.clientY);
+          const dt = directTouchRef.current;
+          if (dt && e.pointerType === 'touch' && e.pointerId === dt.id) {
+            if (Math.hypot(e.clientX - dt.startX, e.clientY - dt.startY) > 10) {
+              dt.moved = true;
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+            }
+          }
         }}
         onPointerDown={(e) => {
-          if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
+          if (status !== 'connected') return;
+          const pt = clientToFb(e.clientX, e.clientY);
+          if (!pt) return;
+          syncCursorOverlay(pt.fbX, pt.fbY, true);
+          if (e.pointerType === 'touch') {
+            lastDirectTouchAtRef.current = Date.now();
+            if (longPressTimerRef.current !== null) {
+              window.clearTimeout(longPressTimerRef.current);
+              longPressTimerRef.current = null;
+            }
+            const touchInfo = {
+              id: e.pointerId,
+              startX: e.clientX,
+              startY: e.clientY,
+              fbX: pt.fbX,
+              fbY: pt.fbY,
+              time: Date.now(),
+              moved: false,
+              longPressed: false,
+            };
+            directTouchRef.current = touchInfo;
+            // Long-press on touch canvas sends an exact X11 right-click (button mask 4)
+            longPressTimerRef.current = window.setTimeout(() => {
+              const cur = directTouchRef.current;
+              if (cur && cur.id === touchInfo.id && !cur.moved && !cur.longPressed) {
+                cur.longPressed = true;
+                handlePadClick(cur.fbX, cur.fbY, 4, false);
+              }
+            }, 480);
+          }
+        }}
+        onPointerUp={(e) => {
+          if (status !== 'connected') return;
+          if (e.pointerType === 'touch') {
+            lastDirectTouchAtRef.current = Date.now();
+            if (longPressTimerRef.current !== null) {
+              window.clearTimeout(longPressTimerRef.current);
+              longPressTimerRef.current = null;
+            }
+            const dt = directTouchRef.current;
+            directTouchRef.current = null;
+            if (dt && e.pointerId === dt.id && !dt.moved && !dt.longPressed && Date.now() - dt.time < 460) {
+              const pt = clientToFb(e.clientX, e.clientY) ?? { fbX: dt.fbX, fbY: dt.fbY };
+              // Directly send RFB left click on touch tap because noVNC ignores touch clicks
+              // and mobile synthesized mousedown often carries buttons=0.
+              handlePadClick(pt.fbX, pt.fbY, 1, false);
+              maybeOpenMobileKeyboard();
+            }
+            return;
+          }
+          // Desktop mouse fallback release ensures no button stays latched down
+          if (e.pointerType === 'mouse' && e.buttons === 0 && !dragHoldRef.current) {
+            const wire = getRfbWire();
+            if (wire && wire._mouseButtonMask && wire._mouseButtonMask !== 0) {
+              const pt = clientToFb(e.clientX, e.clientY);
+              if (pt) sendFbPointer(pt.fbX, pt.fbY, 0);
+            }
+          }
+        }}
+        onPointerCancel={() => {
+          if (longPressTimerRef.current !== null) {
+            window.clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+          directTouchRef.current = null;
+          if (status === 'connected') releaseAllPointerAndMods();
         }}
         onPointerLeave={(e) => {
           if (e.pointerType === 'mouse' && !showTrackpad) {
@@ -881,6 +1094,9 @@ export function VmLiveStreamCanvas({
         }}
         onClick={(e) => {
           if (status === 'connected') updateCursorFromClient(e.clientX, e.clientY);
+          if (Date.now() - lastDirectTouchAtRef.current < 500) {
+            return;
+          }
           if (!maybeOpenMobileKeyboard()) {
             rfbRef.current?.focus();
           }

@@ -138,6 +138,11 @@ import {
   serializeUipcSessionPublic,
 } from './uipcVmStore.ts';
 import { executeStudioMcpTool, STUDIO_TOOL_NAMES } from './studioMcpTools.ts';
+import {
+  normalizeSafeImageMime,
+  storeMcpMediaImage,
+  type MediaVmFallback,
+} from './mcpMediaStore.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -4439,7 +4444,7 @@ export async function handleJsonRpcMessage(
           capabilities: {
             tools: { listChanged: false },
           },
-          instructions: `${VM_EXPOSURE_CLIENT_NOTICE}. Direct unrestricted VM exposure is available via vm_expose_direct (5-10s settle wait + live desktop stream + initial PNG screenshot) and vm_computer_act_and_verify (click/scroll/type/key with automatic before/after screen change verification). For live chat embedding like ChatGPT, call uipc_vm (action="start") to get an embeddable /uipc/:id URL, iframeSnippet, and markdownSnippet that mirrors every click, scroll, type, and command live.`,
+          instructions: `${VM_EXPOSURE_CLIENT_NOTICE}. Direct unrestricted VM exposure is available via vm_expose_direct (5-10s settle wait + live desktop stream + initial PNG screenshot) and vm_computer_act_and_verify (click/scroll/type/key with automatic before/after screen change verification). All screenshot tools use universal_v1 media delivery: pixels are returned simultaneously as standard MCP image content blocks (for ChatGPT/Claude) AND as short-lived signed HTTPS URLs (screenshot_url, images[], frames[].screenshot_url, screenshot_markdown) inside text/structuredContent (for Gemini/web clients). Clients that drop MCP image blocks and cannot fetch URLs can pass image_format: "data_url" (or include_data_url: true) or image_format: "all" (adds embedded MCP resource blob) on any screenshot tool call. For live chat embedding like ChatGPT, call uipc_vm (action="start") to get an embeddable /uipc/:id URL, iframeSnippet, and markdownSnippet that mirrors every click, scroll, type, and command live.`,
         },
       };
 
@@ -4457,7 +4462,7 @@ export async function handleJsonRpcMessage(
     case 'tools/call': {
       const params = body.params || {};
       const toolName = typeof params['name'] === 'string' ? params['name'] : '';
-      const toolArgs =
+      const rawToolArgs =
         params['arguments'] && typeof params['arguments'] === 'object'
           ? (params['arguments'] as Record<string, unknown>)
           : {};
@@ -4468,75 +4473,289 @@ export async function handleJsonRpcMessage(
           error: { code: -32602, message: 'tools/call requires params.name' },
         };
       }
+
+      // Extract universal media delivery hints and strip them before forwarding to tool handlers
+      const rawImageFormat =
+        typeof rawToolArgs['image_format'] === 'string'
+          ? rawToolArgs['image_format'].trim().toLowerCase()
+          : 'universal';
+      const imageFormat: 'universal' | 'image_block' | 'url' | 'data_url' | 'all' =
+        rawImageFormat === 'image_block' ||
+        rawImageFormat === 'url' ||
+        rawImageFormat === 'data_url' ||
+        rawImageFormat === 'all'
+          ? rawImageFormat
+          : 'universal';
+      const wantsDataUrl =
+        imageFormat === 'data_url' ||
+        imageFormat === 'all' ||
+        rawToolArgs['include_data_url'] === true ||
+        rawToolArgs['include_base64_in_text'] === true ||
+        rawToolArgs['includeBase64InText'] === true;
+      const wantsAllFramesDataUrl = rawToolArgs['all_frames_data_url'] === true;
+
+      const {
+        image_format: _imgFmt,
+        include_data_url: _incDataUrl,
+        include_base64_in_text: _incB64Text,
+        includeBase64InText: _incB64TextCamel,
+        all_frames_data_url: _allFramesDataUrl,
+        ...toolArgs
+      } = rawToolArgs;
+
+      const ctxObj: McpCallContext = typeof context === 'string' ? { source: context } : context;
+      const baseUrl = resolveBaseUrl(ctxObj);
       const outcome = await executeMcpToolCall(toolName, toolArgs, context);
       const rawData = (outcome.data ?? {}) as Record<string, unknown>;
-      const imageBlocks: Array<{ type: 'image'; data: string; mimeType: string }> = [];
-      const seenB64 = new Set<string>();
 
-      const extractB64 = (item: Record<string, unknown>): string | null => {
+      const MEDIA_TTL_SECONDS = 900;
+      const LIVE_VM_TOOLS = new Set([
+        'vm_expose_direct',
+        'vm_screenshot',
+        'vm_computer_act_and_verify',
+        'uipc_vm',
+      ]);
+      const buildVmFallback = (): MediaVmFallback | null => {
+        if (!LIVE_VM_TOOLS.has(toolName)) return null;
+        const machineId =
+          typeof rawData['machineId'] === 'string' && rawData['machineId'].trim()
+            ? rawData['machineId'].trim()
+            : typeof toolArgs['machineId'] === 'string' && toolArgs['machineId'].trim()
+              ? toolArgs['machineId'].trim()
+              : '';
+        if (!machineId) return null;
+        const display =
+          typeof rawData['display'] === 'string'
+            ? rawData['display']
+            : typeof toolArgs['display'] === 'string'
+              ? toolArgs['display']
+              : undefined;
+        return {
+          machineId,
+          ownerUid: ctxObj.firebaseUser?.uid ?? null,
+          ownerEmail: ctxObj.firebaseUser?.email ?? null,
+          display,
+        };
+      };
+
+      interface ExtractedImageRecord {
+        base64: string;
+        mimeType: string;
+        label?: string;
+        width?: number;
+        height?: number;
+        url?: string;
+        sizeBytes: number;
+        expiresAt?: string;
+        isTopLevel?: boolean;
+      }
+
+      const extractedImages: ExtractedImageRecord[] = [];
+      const seenB64 = new Map<string, ExtractedImageRecord>();
+
+      const extractImageFromObject = (
+        item: Record<string, unknown>,
+      ): { base64: string; mimeType: string } | null => {
+        const declaredMime = normalizeSafeImageMime(item['mimeType']);
         if (typeof item['base64'] === 'string' && item['base64'].length > 0) {
-          return item['base64'];
+          return { base64: item['base64'], mimeType: declaredMime };
         }
         if (typeof item['data_url'] === 'string' && item['data_url'].startsWith('data:image/')) {
-          const idx = item['data_url'].indexOf(',');
-          if (idx > 0) return item['data_url'].slice(idx + 1);
+          const commaIdx = item['data_url'].indexOf(',');
+          if (commaIdx > 0) {
+            const header = item['data_url'].slice(5, commaIdx);
+            const semiIdx = header.indexOf(';');
+            const parsedMime = normalizeSafeImageMime(semiIdx >= 0 ? header.slice(0, semiIdx) : header);
+            return { base64: item['data_url'].slice(commaIdx + 1), mimeType: parsedMime };
+          }
         }
         return null;
       };
 
+      const registerExtractedImage = (
+        img: { base64: string; mimeType: string },
+        meta: { label?: string; width?: number; height?: number; isTopLevel?: boolean; vmFallback?: MediaVmFallback | null },
+      ): ExtractedImageRecord => {
+        const sig = `${img.base64.length}:${img.base64.slice(0, 32)}:${img.base64.slice(-16)}`;
+        const existing = seenB64.get(sig);
+        if (existing) {
+          return existing;
+        }
+        const stored = storeMcpMediaImage(img.base64, img.mimeType, {
+          baseUrl,
+          label: meta.label,
+          ttlSeconds: MEDIA_TTL_SECONDS,
+          vmFallback: meta.vmFallback ?? null,
+        });
+        const approxBytes = Math.floor((img.base64.length * 3) / 4);
+        const rec: ExtractedImageRecord = {
+          base64: img.base64,
+          mimeType: stored?.mimeType ?? img.mimeType,
+          sizeBytes: stored?.sizeBytes ?? approxBytes,
+          url: stored?.url,
+          expiresAt: stored?.expiresAt,
+          label: meta.label,
+          width: meta.width,
+          height: meta.height,
+          isTopLevel: meta.isTopLevel,
+        };
+        seenB64.set(sig, rec);
+        extractedImages.push(rec);
+        return rec;
+      };
+
       const sanitizedMeta: Record<string, unknown> = { ...rawData };
       delete sanitizedMeta['base64'];
+      delete sanitizedMeta['data_url'];
+
+      const readDim = (rec: Record<string, unknown>, key: 'width' | 'height'): number | undefined => {
+        const val = rec[key];
+        if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+        const dims = rec['dimensions'];
+        if (dims && typeof dims === 'object') {
+          const dv = (dims as Record<string, unknown>)[key];
+          if (typeof dv === 'number' && Number.isFinite(dv) && dv > 0) return dv;
+        }
+        return undefined;
+      };
 
       for (const frameArrayKey of ['frames', 'screenshots'] as const) {
         const arr = rawData[frameArrayKey];
         if (Array.isArray(arr) && arr.length > 0) {
-          sanitizedMeta[frameArrayKey] = arr.map((entry) => {
+          const isLastArrayItemLiveFallback = arr.length === 1;
+          sanitizedMeta[frameArrayKey] = arr.map((entry, idx) => {
             if (!entry || typeof entry !== 'object') return entry;
             const rec = entry as Record<string, unknown>;
-            const b64 = extractB64(rec);
-            if (b64) {
-              const sig = `${b64.length}:${b64.slice(0, 32)}`;
-              if (!seenB64.has(sig)) {
-                seenB64.add(sig);
-                imageBlocks.push({
-                  type: 'image',
-                  data: b64,
-                  mimeType: typeof rec['mimeType'] === 'string' ? rec['mimeType'] : 'image/png',
-                });
-              }
-            }
+            const img = extractImageFromObject(rec);
             const { base64: _b, data_url: _d, ...frameMeta } = rec;
-            return frameMeta;
+            if (!img) return frameMeta;
+
+            const label =
+              typeof rec['label'] === 'string' && rec['label'].trim()
+                ? rec['label'].trim()
+                : typeof rec['action'] === 'string' && rec['action'].trim()
+                  ? `${rec['action'].trim()} frame ${idx + 1}`
+                  : `${toolName} frame ${idx + 1}`;
+            const registered = registerExtractedImage(img, {
+              label,
+              width: readDim(rec, 'width'),
+              height: readDim(rec, 'height'),
+              vmFallback: isLastArrayItemLiveFallback ? buildVmFallback() : null,
+            });
+            return {
+              ...frameMeta,
+              mimeType: registered.mimeType,
+              sizeBytes: registered.sizeBytes,
+              ...(registered.url ? { screenshot_url: registered.url } : {}),
+              ...(registered.expiresAt ? { screenshot_expires_at: registered.expiresAt } : {}),
+            };
           });
         }
       }
 
-      if (typeof rawData['base64'] === 'string' && rawData['base64'].length > 0) {
-        const topB64 = rawData['base64'];
-        const sig = `${topB64.length}:${topB64.slice(0, 32)}`;
-        if (!seenB64.has(sig)) {
-          seenB64.add(sig);
-          imageBlocks.push({
-            type: 'image',
-            data: topB64,
-            mimeType: typeof rawData['mimeType'] === 'string' ? rawData['mimeType'] : 'image/png',
-          });
-        }
+      const topImg = extractImageFromObject(rawData);
+      if (topImg) {
+        registerExtractedImage(topImg, {
+          label: `${toolName} screenshot`,
+          width: readDim(rawData, 'width'),
+          height: readDim(rawData, 'height'),
+          isTopLevel: true,
+          vmFallback: buildVmFallback(),
+        });
       }
 
-      if (imageBlocks.length > 0) {
+      if (extractedImages.length > 0) {
+        const primaryImage =
+          extractedImages.find((img) => img.isTopLevel) ??
+          extractedImages[extractedImages.length - 1];
+        const primaryIndex = extractedImages.indexOf(primaryImage);
+
+        const signedUrlsCount = extractedImages.filter((img) => Boolean(img.url)).length;
+        const imageDescriptors = extractedImages.map((img, index) => {
+          const includeThisDataUrl =
+            wantsDataUrl &&
+            (index === primaryIndex || (wantsAllFramesDataUrl && index >= extractedImages.length - 4));
+          return {
+            index,
+            ...(img.url ? { url: img.url } : {}),
+            mimeType: img.mimeType,
+            sizeBytes: img.sizeBytes,
+            ...(img.expiresAt ? { expiresAt: img.expiresAt } : {}),
+            ...(img.label ? { label: img.label } : {}),
+            ...(img.width ? { width: img.width } : {}),
+            ...(img.height ? { height: img.height } : {}),
+            ...(includeThisDataUrl
+              ? { data_url: `data:${img.mimeType};base64,${img.base64}` }
+              : {}),
+          };
+        });
+
+        if (primaryImage.url) {
+          sanitizedMeta['screenshot_url'] = primaryImage.url;
+          sanitizedMeta['screenshot_markdown'] = `![${primaryImage.label || 'VM Screenshot'}](${primaryImage.url})`;
+        }
+        sanitizedMeta['screenshot_mime_type'] = primaryImage.mimeType;
+        sanitizedMeta['screenshot_size_bytes'] = primaryImage.sizeBytes;
+        if (primaryImage.expiresAt) {
+          sanitizedMeta['screenshot_expires_at'] = primaryImage.expiresAt;
+        }
+        sanitizedMeta['images'] = imageDescriptors;
+        if (wantsDataUrl) {
+          sanitizedMeta['data_url'] = `data:${primaryImage.mimeType};base64,${primaryImage.base64}`;
+        }
+
+        const includeImageBlocks = imageFormat !== 'url';
+        const includeResourceBlock = imageFormat === 'all';
+        const contentItems: Array<Record<string, unknown>> = [];
+
+        if (includeImageBlocks) {
+          for (const img of extractedImages) {
+            contentItems.push({
+              type: 'image',
+              data: img.base64,
+              mimeType: img.mimeType,
+            });
+          }
+        }
+
+        if (includeResourceBlock && primaryImage.url) {
+          contentItems.push({
+            type: 'resource',
+            resource: {
+              uri: primaryImage.url,
+              mimeType: primaryImage.mimeType,
+              blob: primaryImage.base64,
+            },
+          });
+        }
+
+        sanitizedMeta['media_delivery'] = {
+          format: 'universal_v1',
+          requested_mode: imageFormat,
+          image_count: extractedImages.length,
+          inline_image_blocks: includeImageBlocks ? extractedImages.length : 0,
+          embedded_resource_blocks: includeResourceBlock && primaryImage.url ? 1 : 0,
+          signed_urls_included: signedUrlsCount > 0,
+          url_ttl_seconds: MEDIA_TTL_SECONDS,
+          inline_data_url_included: wantsDataUrl,
+          ...(primaryImage.url ? { primary_screenshot_url: primaryImage.url } : {}),
+          supported_modes: ['universal', 'image_block', 'url', 'data_url', 'all'],
+          note: wantsDataUrl
+            ? 'Screenshot pixels are delivered via inline MCP image blocks, signed HTTPS URLs, and inline data_url inside text/structuredContent.'
+            : 'Screenshot pixels are attached as standard MCP image content blocks AND mirrored as short-lived signed HTTPS URLs (screenshot_url, images[], frames[].screenshot_url, screenshot_markdown). If your client strips MCP image blocks and cannot fetch URLs, re-call with image_format: "data_url" (or include_data_url: true) to embed the PNG data_url directly in text/structuredContent.',
+        };
+
+        contentItems.push({
+          type: 'text',
+          text: JSON.stringify(sanitizedMeta, null, 2),
+        });
+
         return {
           jsonrpc: '2.0',
           id,
           result: {
             isError: Boolean(outcome.isError),
-            content: [
-              ...imageBlocks,
-              {
-                type: 'text',
-                text: JSON.stringify(sanitizedMeta, null, 2),
-              },
-            ],
+            content: contentItems,
             structuredContent: sanitizedMeta,
           },
         };

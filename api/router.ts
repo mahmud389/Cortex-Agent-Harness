@@ -90,6 +90,7 @@ import { hydrateInstaboxSecretFromFirestore, registerInstaboxUserEmail } from '.
 import { runAiPlaygroundStream, validateAiProviderKey } from '../server/aiPlaygroundRoutes.ts';
 import { verifyPersonalBearerToken, verifyPkceAccessToken } from '../server/oauthHelpers.ts';
 import { handleUipcRoute } from '../server/uipcRoutes.ts';
+import { handleMcpMediaRoute } from '../server/mcpMediaStore.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -215,7 +216,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   }
 
   try {
-    // 0. Public capability-token UIPC VM presentation endpoints (CORS & frame-ancestors *)
+    // 0. Public HMAC-signed ephemeral MCP screenshot media endpoints (universal AI client compatibility)
+    if (pathname.startsWith('/api/mcp/media/')) {
+      if (await handleMcpMediaRoute(req, res, pathname, parsed.searchParams)) {
+        return;
+      }
+    }
+
+    // 0b. Public capability-token UIPC VM presentation endpoints (CORS & frame-ancestors *)
     if (pathname.startsWith('/api/uipc')) {
       if (await handleUipcRoute(req, res, pathname, parsed.searchParams, baseUrl)) {
         return;

@@ -530,7 +530,7 @@ function AppInner() {
           >
             <Menu size={17} />
           </button>
-          <CortexLogo size="sm" />
+          <CortexLogo size="xs" variant="lockup" />
           <button
             type="button"
             onClick={() => {

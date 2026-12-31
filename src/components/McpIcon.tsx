@@ -19,8 +19,8 @@ import {
   Share2,
   Terminal,
   Triangle,
-  Waypoints,
 } from 'lucide-react';
+import { CortexLogo } from './CortexLogo';
 
 const TILE_BASE =
   'cortex-icon-shine w-8 h-8 rounded-md border flex items-center justify-center shrink-0 transition-transform duration-150';
@@ -37,8 +37,8 @@ export function McpIcon({ id, size = 18 }: { id: string; size?: number }) {
   switch (id) {
     case 'cortex':
       return (
-        <div className={`${TILE_BASE} bg-black dark:bg-white border-black dark:border-white text-white dark:text-black`}>
-          <Waypoints size={size - 3} strokeWidth={2.2} />
+        <div className={`${TILE_BASE} bg-white dark:bg-black border-neutral-200 dark:border-neutral-800`}>
+          <CortexLogo size="xs" variant="symbol" />
         </div>
       );
     case 'github':

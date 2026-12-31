@@ -130,14 +130,18 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => handleSelect('overview')}
-          className="cursor-pointer focus:outline-none flex items-center gap-2"
-          title="Cortex 4.0 Overview"
+          className="cursor-pointer focus:outline-none flex items-center gap-2 min-w-0"
+          title="AIRCIMPco — Cortex Agent Harness"
         >
-          <CortexLogo size="sm" showText={isMobileDrawer || !collapsed} />
-          {(isMobileDrawer || !collapsed) && (
-            <span className="text-[10px] font-mono text-neutral-500 border border-neutral-200 dark:border-neutral-800 rounded px-1 py-0.5">
-              4.0
-            </span>
+          {isMobileDrawer || !collapsed ? (
+            <>
+              <CortexLogo size="xs" variant="lockup" />
+              <span className="text-[9.5px] font-mono text-neutral-500 border border-neutral-200 dark:border-neutral-800 rounded px-1 py-0.5 shrink-0">
+                4.0
+              </span>
+            </>
+          ) : (
+            <CortexLogo size="md" variant="symbol" />
           )}
         </button>
         {isMobileDrawer ? (
@@ -262,6 +266,14 @@ export function Sidebar({
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Brand Attribution */}
+      {(isMobileDrawer || !collapsed) && (
+        <div className="px-3 py-1.5 border-t border-neutral-200/60 dark:border-neutral-900 text-[10px] text-neutral-500 flex items-center justify-between">
+          <span className="truncate font-medium">Cortex Agent Harness</span>
+          <span className="font-mono text-[9.5px] shrink-0">AIRCIMPco</span>
         </div>
       )}
 

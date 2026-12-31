@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { AppView } from '../types/cortex';
 import { CardGridSkeleton } from './SkeletonShell';
+import { CortexLogo } from './CortexLogo';
 
 interface OverviewData {
   version: string;
@@ -100,9 +101,10 @@ export function OverviewDashboard({ onNavigate, getFreshIdToken }: OverviewDashb
     <div className="flex-1 overflow-y-auto bg-white dark:bg-black px-5 sm:px-8 py-6">
       <div className="max-w-6xl mx-auto space-y-6 pb-10">
         <header className="flex flex-wrap items-start justify-between gap-4 border-b border-neutral-200 dark:border-neutral-800 pb-5">
-          <div>
-            <div className="text-[11px] font-mono text-neutral-500 uppercase tracking-[0.08em]">
-              AIRCIMPco · Cortex {data?.version || '4.0.0'} · {data?.release_phase || 'foundation'}
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-[11px] font-mono text-neutral-500 uppercase tracking-[0.08em]">
+              <CortexLogo size="xs" variant="symbol" />
+              <span>AIRCIMPco · Cortex Agent Harness {data?.version || '4.0.0'} · {data?.release_phase || 'foundation'}</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-black dark:text-white mt-1">
               Engineering Command Center

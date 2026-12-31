@@ -71,74 +71,22 @@
   cursor: none !important;
 }
 
-/* Specular monochrome Cortex logo mark */
-.cortex-logo-mark {
-  position: relative;
-  overflow: hidden;
-  background: linear-gradient(145deg, #171717 0%, #000000 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 1px 2px rgba(0, 0, 0, 0.16);
-}
-
-.dark .cortex-logo-mark {
-  background: linear-gradient(145deg, #ffffff 0%, #d4d4d8 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 0 22px -6px rgba(255, 255, 255, 0.38);
-}
-
-.cortex-logo-mark::after {
-  content: '';
-  position: absolute;
-  inset: -40%;
-  background: linear-gradient(
-    115deg,
-    transparent 35%,
-    rgba(255, 255, 255, 0.28) 50%,
-    transparent 65%
-  );
-  transform: translateX(-110%) rotate(8deg);
-  pointer-events: none;
-}
-
-.dark .cortex-logo-mark::after {
-  background: linear-gradient(
-    115deg,
-    transparent 35%,
-    rgba(0, 0, 0, 0.16) 50%,
-    transparent 65%
-  );
-}
-
-.cortex-logo-mark:hover::after {
-  animation: cortex-sheen 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-.cortex-logo-animated::after {
-  animation: cortex-sheen 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-.cortex-logo-glyph {
-  position: relative;
-  z-index: 1;
-}
-
-.cortex-logo-animated .cortex-logo-glyph {
-  animation: cortex-glyph-breathe 3.2s ease-in-out infinite;
-}
-
+/* Official AIRCIMPco brand asset halo (monochrome, transparent symbol) */
 .cortex-logo-halo {
   position: absolute;
-  inset: -8px;
+  inset: -6px;
   border-radius: 16px;
-  border: 1px solid rgba(0, 0, 0, 0.16);
+  border: 1px solid rgba(0, 0, 0, 0.14);
   pointer-events: none;
-  animation: cortex-ring-pulse 2.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  animation: cortex-ring-pulse 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 .dark .cortex-logo-halo {
-  border-color: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
 .cortex-logo-halo-delay {
-  animation-delay: 1.3s;
+  animation-delay: 1.4s;
 }
 
 .cortex-splash-progress {
@@ -159,17 +107,6 @@
   background: linear-gradient(90deg, transparent, #ffffff, transparent);
 }
 
-@keyframes cortex-sheen {
-  0% { transform: translateX(-120%) rotate(8deg); }
-  55% { transform: translateX(120%) rotate(8deg); }
-  100% { transform: translateX(120%) rotate(8deg); }
-}
-
-@keyframes cortex-glyph-breathe {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.08); opacity: 0.86; }
-}
-
 @keyframes cortex-ring-pulse {
   0% { transform: scale(0.92); opacity: 0.7; }
   100% { transform: scale(1.48); opacity: 0; }
@@ -181,11 +118,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cortex-logo-animated::after,
-  .cortex-logo-animated .cortex-logo-glyph,
   .cortex-logo-halo,
-  .cortex-splash-progress::after,
-  .cortex-logo-mark:hover::after {
+  .cortex-splash-progress::after {
     animation: none !important;
   }
 }

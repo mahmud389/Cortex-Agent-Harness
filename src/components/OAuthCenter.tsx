@@ -453,8 +453,11 @@ export function OAuthCenter({
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <CortexLogo size="md" animated pulse showText={false} />
+            <CortexLogo size="lg" variant="symbol" pulse />
             <div>
+              <div className="text-[10px] font-mono uppercase tracking-[0.1em] text-neutral-500">
+                AIRCIMPco · Cortex Agent Harness
+              </div>
               <h1 className="text-base font-semibold text-black dark:text-white">
                 OAuth 2.0 Authorization Center
               </h1>

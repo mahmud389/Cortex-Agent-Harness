@@ -36,6 +36,7 @@ import type { AppView } from '../types/cortex';
 import { useFirebaseAuth } from '../context/FirebaseContext';
 import { saveUserSecret } from '../lib/firestoreSync';
 import { IdePanelSkeleton } from './SkeletonShell';
+import { CortexLogo } from './CortexLogo';
 
 interface CortexStudioViewProps {
   getFreshIdToken: () => Promise<string | null>;
@@ -1116,7 +1117,7 @@ export function CortexStudioView({
           <div className="flex items-start justify-between gap-4 border-b border-neutral-200 dark:border-neutral-800 pb-5">
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-[0.08em] text-neutral-500">
-                <Code2 size={14} />
+                <CortexLogo size="xs" variant="symbol" />
                 <span>AIRCIMPco · Cortex Studio</span>
               </div>
               <h1 className="text-xl font-semibold tracking-tight text-black dark:text-white">
@@ -1241,7 +1242,7 @@ export function CortexStudioView({
       <header className="h-10 sm:h-12 px-2 sm:px-3 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 overflow-x-auto">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
           <div className="flex items-center gap-1.5 pr-1.5 sm:pr-2 border-r border-neutral-200 dark:border-neutral-800 shrink-0">
-            <Code2 size={14} />
+            <CortexLogo size="xs" variant="symbol" />
             <span className="hidden sm:inline text-xs font-semibold tracking-tight whitespace-nowrap">Cortex Studio</span>
             <span className="sm:hidden text-[11px] font-semibold tracking-tight whitespace-nowrap">Studio</span>
           </div>
@@ -1920,12 +1921,13 @@ export function CortexStudioView({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-1 text-[11px] text-neutral-500">
+              <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-2 text-[11px] text-neutral-500">
+                <CortexLogo size="xs" variant="lockup" />
                 <div className="flex items-center gap-1 font-medium text-black dark:text-white">
                   <Info size={12} />
                   <span>About Cortex Studio</span>
                 </div>
-                <p>Built by AIRCIMPco on top of gitpod-io/openvscode-server (v1.109.5, MIT License). Not affiliated with Microsoft, VSCodium, Codeium, or Windsurf.</p>
+                <p>Built by AIRCIMPco as part of the Cortex Agent Harness ecosystem on top of gitpod-io/openvscode-server (v1.109.5, MIT License). Not affiliated with Microsoft, VSCodium, Codeium, or Windsurf.</p>
               </div>
             </div>
           )}

@@ -1,15 +1,16 @@
+import { CortexLogo } from './CortexLogo';
+
 export function SkeletonShell() {
   return (
     <div
       className="flex h-screen w-screen overflow-hidden bg-white dark:bg-black text-black dark:text-[#ededed]"
       aria-busy="true"
-      aria-label="Loading Cortex workspace"
+      aria-label="Loading AIRCIMPco Cortex Agent Harness workspace"
     >
       {/* Structured Sidebar Skeleton (Desktop) */}
       <aside className="hidden md:flex w-[248px] shrink-0 bg-[#fafafa] dark:bg-[#0a0a0a] border-r border-neutral-200 dark:border-neutral-800 flex-col p-3 gap-4">
-        <div className="h-9 px-1 flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg cortex-shimmer shrink-0" />
-          <div className="h-4 w-24 rounded cortex-shimmer" />
+        <div className="h-9 px-1 flex items-center gap-2.5 opacity-80">
+          <CortexLogo size="xs" variant="lockup" />
         </div>
 
         <div className="h-9 w-full rounded-md cortex-shimmer" />
@@ -46,8 +47,10 @@ export function SkeletonShell() {
         {/* Top Header */}
         <div className="h-14 px-4 sm:px-8 border-b border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#0a0a0a] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-6 h-6 rounded md:hidden cortex-shimmer" />
-            <div className="h-4 w-40 rounded cortex-shimmer" />
+            <div className="md:hidden shrink-0 opacity-80">
+              <CortexLogo size="xs" variant="lockup" />
+            </div>
+            <div className="h-4 w-40 rounded cortex-shimmer hidden md:block" />
           </div>
           <div className="flex items-center gap-2">
             <div className="h-8 w-20 rounded-lg cortex-shimmer" />

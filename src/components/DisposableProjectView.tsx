@@ -201,7 +201,7 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
     return (
       <div className="min-h-screen w-screen vercel-grid-bg bg-black text-neutral-300 flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-4">
-          <CortexLogo size="lg" animated pulse showText={false} />
+          <CortexLogo size="md" variant="lockup" surface="dark" />
           <div className="w-32 h-[2px] rounded-full bg-neutral-800 cortex-splash-progress" />
           <div className="text-[11px] font-mono text-neutral-500">Loading project {projectId}...</div>
         </div>
@@ -214,7 +214,7 @@ export function DisposableProjectView({ projectId, onGoHome }: DisposableProject
       <div className="min-h-screen w-screen vercel-grid-bg bg-black text-[#ededed] flex items-center justify-center p-6">
         <div className="max-w-md w-full rounded-2xl bg-[#0a0a0a] border border-neutral-800 p-6 text-center space-y-4">
           <div className="flex justify-center pt-1">
-            <CortexLogo size="lg" animated pulse showText={false} />
+            <CortexLogo size="md" variant="lockup" surface="dark" />
           </div>
           <h1 className="text-base font-semibold tracking-[-0.02em] text-white">
             {revoked

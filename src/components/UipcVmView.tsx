@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { VmLiveStreamCanvas } from './VmLiveStreamCanvas';
+import { CortexLogo } from './CortexLogo';
 
 interface UipcActionEvent {
   seq: number;
@@ -465,11 +466,9 @@ export function UipcVmView({
   if (loading) {
     return (
       <div className="h-screen w-screen bg-[#050505] text-white flex flex-col items-center justify-center gap-3 p-6">
-        <div className="w-9 h-9 rounded-xl border border-neutral-800 bg-neutral-950 flex items-center justify-center">
-          <MonitorPlay size={18} className="text-white animate-pulse" />
-        </div>
+        <CortexLogo size="lg" variant="symbol" surface="dark" pulse />
         <div className="text-sm font-medium">Connecting to live UIPC VM...</div>
-        <div className="text-xs text-neutral-500">Syncing viewport stream and AI action feed</div>
+        <div className="text-xs text-neutral-500">AIRCIMPco · Cortex Agent Harness</div>
       </div>
     );
   }
@@ -477,9 +476,7 @@ export function UipcVmView({
   if (error || !session) {
     return (
       <div className="h-screen w-screen bg-[#050505] text-white flex flex-col items-center justify-center gap-4 p-6 text-center">
-        <div className="w-10 h-10 rounded-xl border border-neutral-800 bg-neutral-950 flex items-center justify-center">
-          <MonitorPlay size={18} className="text-neutral-400" />
-        </div>
+        <CortexLogo size="lg" variant="symbol" surface="dark" />
         <div className="space-y-1 max-w-sm">
           <h1 className="text-sm font-semibold">
             {expired ? 'UIPC VM Session Closed' : 'Live View Unavailable'}
@@ -524,9 +521,7 @@ export function UipcVmView({
       {/* Compact Monochrome Header */}
       <header className="h-11 shrink-0 px-2.5 sm:px-3 border-b border-neutral-800/90 bg-[#0a0a0a] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-6 h-6 rounded-md bg-white text-black flex items-center justify-center shrink-0">
-            <MonitorPlay size={13} strokeWidth={2.2} />
-          </div>
+          <CortexLogo size="sm" variant="symbol" surface="dark" />
           <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold tracking-wide text-emerald-400 shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
             {sseConnected ? 'LIVE' : 'SYNC'}

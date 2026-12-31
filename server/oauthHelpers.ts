@@ -1094,18 +1094,17 @@ export function renderOAuthCallbackHtml(
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>Cortex OAuth Callback</title>
+    <title>Cortex Agent Harness — AIRCIMPco OAuth Callback</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
     <style>
-      @keyframes cortex-pulse { 0% { transform: scale(.92); opacity: .65; } 100% { transform: scale(1.52); opacity: 0; } }
-      @keyframes cortex-breathe { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.08); opacity: .85; } }
-      @media (prefers-reduced-motion: reduce) { .ring, .glyph { animation: none !important; } }
-      body { background:#000; color:#ededed; font-family:'Geist',system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
+      @keyframes cortex-pulse { 0% { transform: scale(.92); opacity: .55; } 100% { transform: scale(1.52); opacity: 0; } }
+      @media (prefers-reduced-motion: reduce) { .ring { animation: none !important; } }
+      body { background:#000; color:#ededed; font-family:'Inter',system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
       .wrap { display:flex; flex-direction:column; align-items:center; gap:18px; text-align:center; padding:24px; }
       .logo-wrap { position:relative; width:56px; height:56px; display:flex; align-items:center; justify-content:center; }
-      .ring { position:absolute; inset:-6px; border-radius:20px; border:1px solid rgba(255,255,255,.24); animation:cortex-pulse 2.4s cubic-bezier(.16,1,.3,1) infinite; }
-      .ring.d { animation-delay:1.2s; }
-      .mark { position:relative; width:56px; height:56px; border-radius:16px; background:linear-gradient(145deg,#fff 0%,#d4d4d8 100%); color:#000; display:flex; align-items:center; justify-content:center; box-shadow:0 0 24px -6px rgba(255,255,255,.4); }
-      .glyph { animation:cortex-breathe 3s ease-in-out infinite; }
+      .ring { position:absolute; inset:-6px; border-radius:20px; border:1px solid rgba(255,255,255,.22); animation:cortex-pulse 2.6s cubic-bezier(.16,1,.3,1) infinite; }
+      .ring.d { animation-delay:1.3s; }
+      .lockup { height:32px; width:auto; object-fit:contain; }
       p { margin:0; font-size:13px; color:#a1a1a1; }
     </style>
   </head>
@@ -1122,21 +1121,13 @@ export function renderOAuthCallbackHtml(
       })();
     </script>
     <div class="wrap">
-      <div class="logo-wrap">
-        <span class="ring"></span>
-        <span class="ring d"></span>
-        <div class="mark">
-          <svg class="glyph" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="4.5" r="2.5"></circle>
-            <path d="m10.2 6.3-3.9 3.9"></path>
-            <circle cx="4.5" cy="12" r="2.5"></circle>
-            <path d="M7 12h10"></path>
-            <circle cx="19.5" cy="12" r="2.5"></circle>
-            <path d="m13.8 17.7 3.9-3.9"></path>
-            <circle cx="12" cy="19.5" r="2.5"></circle>
-          </svg>
-        </div>
-      </div>
+      <img
+        class="lockup"
+        src="/assets/brand/aircimp-lockup-light-128.png"
+        srcset="/assets/brand/aircimp-lockup-light-64.png 1x, /assets/brand/aircimp-lockup-light-128.png 2x, /assets/brand/aircimp-lockup-light-256.png 3x"
+        alt="AIRCIMPco — Cortex Agent Harness"
+        height="32"
+      />
       <p>${statusText}</p>
     </div>
   </body>

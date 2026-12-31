@@ -13,7 +13,6 @@ import {
   Settings,
   Sparkles,
   Terminal,
-  Waypoints,
   X,
 } from 'lucide-react';
 import { CortexLogo } from './CortexLogo';
@@ -105,8 +104,8 @@ export function ChatView({
       <header className="h-14 px-5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-2">
           <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#fafafa] dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-xs font-medium text-black dark:text-white">
-            <CortexLogo size="sm" showText={false} />
-            <span>Cortex</span>
+            <CortexLogo size="xs" variant="symbol" />
+            <span>Cortex Agent Harness</span>
             <span className="text-neutral-400">·</span>
             <select
               value={preset}
@@ -153,9 +152,7 @@ export function ChatView({
         <div className="hidden md:block absolute top-16 right-5 z-10 w-[320px] rounded-lg bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-4 shadow-lg">
           <div className="flex items-start justify-between gap-2 mb-2">
             <div className="flex items-center gap-2">
-              <div className="w-6 h-6 rounded cortex-logo-mark flex items-center justify-center text-white dark:text-black">
-                <Waypoints size={13} strokeWidth={2.2} />
-              </div>
+              <CortexLogo size="sm" variant="symbol" />
               <span className="text-xs font-semibold text-black dark:text-white">
                 MCP & BYOK Workspace
               </span>
@@ -197,9 +194,12 @@ export function ChatView({
       <div className="flex-1 overflow-y-auto px-4 sm:px-8 flex flex-col">
         {messages.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center max-w-2xl w-full mx-auto py-8">
-            <div className="mb-7">
-              <CortexLogo size="xl" animated pulse showText={false} />
+            <div className="mb-5">
+              <CortexLogo size="xl" variant="symbol" pulse />
             </div>
+            <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-neutral-500 mb-2">
+              AIRCIMPco · Cortex Agent Harness
+            </p>
             <p className="text-neutral-500 dark:text-neutral-400 text-sm font-medium mb-1">
               Hello, {userName}
             </p>

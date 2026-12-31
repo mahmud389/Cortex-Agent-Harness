@@ -81,8 +81,13 @@ export function LandingPage({
       {/* Top Bar */}
       <header className="sticky top-0 z-30 border-b border-neutral-200 dark:border-neutral-800 bg-white/85 dark:bg-black/85 backdrop-blur-md">
         <div className="max-w-5xl mx-auto h-16 px-5 flex items-center justify-between gap-4 sm:gap-8">
-          <a href="#top" className="whitespace-nowrap shrink-0">
-            <CortexLogo size="sm" />
+          <a href="#top" className="whitespace-nowrap shrink-0 flex items-center" aria-label="AIRCIMPco — Cortex Agent Harness">
+            <CortexLogo
+              size="sm"
+              variant="lockup"
+              productLabel="Cortex Agent Harness"
+              productLabelClassName="hidden sm:inline-flex"
+            />
           </a>
 
           <nav className="hidden md:flex items-center gap-6 text-[13px] font-medium text-neutral-500 dark:text-neutral-400">
@@ -500,6 +505,29 @@ export function LandingPage({
           </section>
         </div>
       </main>
+
+      {/* Official AIRCIMPco Corporate Footer */}
+      <footer className="border-t border-neutral-200 dark:border-neutral-800 bg-[#fafafa] dark:bg-[#050505]">
+        <div className="max-w-5xl mx-auto px-5 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+          <div className="space-y-2">
+            <CortexLogo size="md" variant="lockup" productLabel="Cortex Agent Harness" />
+            <p className="text-[11px] text-neutral-500">
+              © {new Date().getFullYear()} AIRCIMPco. All rights reserved. Cortex Agent Harness is an AIRCIMPco technology product.
+            </p>
+          </div>
+          <nav className="flex flex-wrap items-center gap-5 text-xs text-neutral-500 dark:text-neutral-400">
+            <a href="#why-cortex" className="hover:text-black dark:hover:text-white transition-colors">
+              Why Cortex
+            </a>
+            <a href="#pkce-flow" className="hover:text-black dark:hover:text-white transition-colors">
+              PKCE Auth Flow
+            </a>
+            <a href="#mcp-hub" className="hover:text-black dark:hover:text-white transition-colors">
+              Connected MCP Hub
+            </a>
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 }
